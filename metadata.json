@@ -1,0 +1,6 @@
+{
+  "name": "30 Days of Python — Code Quest",
+  "description": "Open Beta · 100% Free! Learn Python from zero with 30 daily missions, 90 coding exercises, a browser Python IDE, Project Lab & verifiable certificates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

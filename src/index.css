@@ -1,0 +1,68 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-navy-950: #060E1F;
+  --color-navy-900: #0A1931;
+  --color-navy-800: #112447;
+  --color-navy-700: #1A335E;
+  --color-gold-400: #E4BA5E;
+  --color-gold-500: #D4A84B;
+  --color-gold-600: #B48425;
+  --color-circuit-400: #5FFFA8;
+  --color-circuit-500: #10B981;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.circuit-bg-dark {
+  background-image:
+    radial-gradient(circle at 20% 20%, rgba(212, 168, 75, 0.08) 0%, transparent 45%),
+    radial-gradient(circle at 80% 10%, rgba(95, 255, 168, 0.06) 0%, transparent 40%),
+    linear-gradient(to right, rgba(148, 163, 184, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+}
+
+.circuit-bg-light {
+  background-image:
+    radial-gradient(circle at 20% 20%, rgba(180, 132, 37, 0.06) 0%, transparent 45%),
+    radial-gradient(circle at 80% 10%, rgba(16, 185, 129, 0.05) 0%, transparent 40%),
+    linear-gradient(to right, rgba(10, 25, 49, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(10, 25, 49, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-certificate {
+    box-shadow: none !important;
+    border: 2px solid #D4A84B !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+}

@@ -1,0 +1,426 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Private user account record with role and preferences (PII isolated).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["student", "instructor", "admin"] },
+        "dailyGoalXp": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "email", "role", "dailyGoalXp", "createdAt", "updatedAt"]
+    },
+    "LeaderboardProfile": {
+      "title": "LeaderboardProfile",
+      "description": "Non-PII public gamification profile for All Time, Monthly, and Weekly leaderboard rankings.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "totalXp": { "type": "number" },
+        "weeklyXp": { "type": "number" },
+        "monthlyXp": { "type": "number" },
+        "periodWeek": { "type": "string", "maxLength": 20 },
+        "periodMonth": { "type": "string", "maxLength": 20 },
+        "currentLevel": { "type": "string", "maxLength": 60 },
+        "currentStreak": { "type": "number" },
+        "longestStreak": { "type": "number" },
+        "completedDaysCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "totalXp", "currentLevel", "currentStreak", "longestStreak", "completedDaysCount", "updatedAt"]
+    },
+    "CourseConfig": {
+      "title": "CourseConfig",
+      "description": "Course-level configuration including unlock mode and replay reward rules.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "sourceRepository": { "type": "string", "maxLength": 300 },
+        "unlockMode": { "type": "string", "enum": ["progressive", "open"] },
+        "allowReplayXp": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "sourceRepository", "unlockMode", "allowReplayXp", "updatedAt"]
+    },
+    "LessonOverride": {
+      "title": "LessonOverride",
+      "description": "Admin/Instructor-managed lesson content and challenge overrides for the 30-day curriculum.",
+      "type": "object",
+      "properties": {
+        "dayNumber": { "type": "number" },
+        "moduleName": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "difficulty": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "xpReward": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 15000 },
+        "starterCode": { "type": "string", "maxLength": 6000 },
+        "expectedOutput": { "type": "string", "maxLength": 2000 },
+        "solutionHint": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dayNumber", "moduleName", "title", "description", "difficulty", "xpReward", "explanation", "starterCode", "expectedOutput", "updatedAt"]
+    },
+    "CustomQuiz": {
+      "title": "CustomQuiz",
+      "description": "Admin/Instructor-managed quiz configuration and questions persisted in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scopeType": { "type": "string", "enum": ["day", "practice"] },
+        "dayNumber": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "passingScore": { "type": "number" },
+        "xpReward": { "type": "number" },
+        "timeLimitMinutes": { "type": "number" },
+        "questions": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "scopeType", "dayNumber", "title", "description", "passingScore", "xpReward", "timeLimitMinutes", "questions", "updatedAt"]
+    },
+    "CustomExercise": {
+      "title": "CustomExercise",
+      "description": "Admin/Instructor-managed multi-tier exercise and unit test suite configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dayNumber": { "type": "number" },
+        "tier": { "type": "string", "enum": ["tier1", "tier2", "tier3"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "instructions": { "type": "string", "maxLength": 4000 },
+        "starterCode": { "type": "string", "maxLength": 8000 },
+        "hint": { "type": "string", "maxLength": 1000 },
+        "xpReward": { "type": "number" },
+        "testCases": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "dayNumber", "tier", "title", "instructions", "starterCode", "hint", "xpReward", "testCases", "updatedAt"]
+    },
+    "CodeDraft": {
+      "title": "CodeDraft",
+      "description": "Auto-saved student code draft scoped uniquely per student and exercise/project.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scopeKey": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 20000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "scopeKey", "code", "updatedAt"]
+    },
+    "ProjectItem": {
+      "title": "ProjectItem",
+      "description": "Admin/Instructor-managed or imported Project Lab item with source attribution, milestones, and unit tests.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["beginner", "intermediate", "advanced", "automation", "web", "data_science", "api", "database", "portfolio"] },
+        "difficulty": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "estimatedHours": { "type": "number" },
+        "xpReward": { "type": "number" },
+        "objectives": { "type": "array" },
+        "milestones": { "type": "array" },
+        "starterCode": { "type": "string", "maxLength": 12000 },
+        "hint": { "type": "string", "maxLength": 1000 },
+        "testCases": { "type": "array" },
+        "sourceAttribution": { "type": "object" },
+        "isCustom": { "type": "boolean" },
+        "published": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "slug", "title", "summary", "category", "difficulty", "estimatedHours", "xpReward", "objectives", "milestones", "starterCode", "hint", "testCases", "sourceAttribution", "published", "updatedAt"]
+    },
+    "ProjectProgress": {
+      "title": "ProjectProgress",
+      "description": "Student project progress, milestone checklist, code submission, and instructor review.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectTitle": { "type": "string", "maxLength": 180 },
+        "completedMilestones": { "type": "array" },
+        "completionPercentage": { "type": "number" },
+        "status": { "type": "string", "enum": ["in_progress", "submitted", "approved"] },
+        "submittedCode": { "type": "string", "maxLength": 20000 },
+        "repoUrl": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 3000 },
+        "score": { "type": "number" },
+        "feedback": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "studentName", "projectId", "projectTitle", "completedMilestones", "completionPercentage", "status", "submittedCode", "repoUrl", "notes", "score", "feedback", "updatedAt"]
+    },
+    "UserProgress": {
+      "title": "UserProgress",
+      "description": "Per-day progress, completion flags, bookmarks, notes, and multi-tier challenge completions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dayNumber": { "type": "number" },
+        "lessonRead": { "type": "boolean" },
+        "challengePassed": { "type": "boolean" },
+        "quizPassed": { "type": "boolean" },
+        "quizBestScore": { "type": "number" },
+        "completionPercentage": { "type": "number" },
+        "status": { "type": "string", "enum": ["not_started", "in_progress", "completed"] },
+        "bookmarked": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 5000 },
+        "xpLessonAwarded": { "type": "boolean" },
+        "xpChallengeAwarded": { "type": "boolean" },
+        "xpQuizAwarded": { "type": "boolean" },
+        "tier1Passed": { "type": "boolean" },
+        "tier2Passed": { "type": "boolean" },
+        "tier3Passed": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dayNumber", "lessonRead", "challengePassed", "quizPassed", "quizBestScore", "completionPercentage", "status", "bookmarked", "notes", "xpLessonAwarded", "xpChallengeAwarded", "xpQuizAwarded", "updatedAt"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Immutable record of a student quiz submission.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dayNumber": { "type": "number" },
+        "score": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dayNumber", "score", "totalQuestions", "passed", "createdAt"]
+    },
+    "CodingSubmission": {
+      "title": "CodingSubmission",
+      "description": "Immutable record of a student's Python coding challenge submission.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dayNumber": { "type": "number" },
+        "exerciseTitle": { "type": "string", "maxLength": 200 },
+        "submittedCode": { "type": "string", "maxLength": 12000 },
+        "executionStatus": { "type": "string", "enum": ["passed", "failed", "error"] },
+        "output": { "type": "string", "maxLength": 6000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dayNumber", "exerciseTitle", "submittedCode", "executionStatus", "output", "createdAt"]
+    },
+    "XpTransaction": {
+      "title": "XpTransaction",
+      "description": "Immutable ledger entry for XP awards with deterministic keys preventing duplicates.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "amount": { "type": "number" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "sourceKey": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "amount", "reason", "sourceKey", "createdAt"]
+    },
+    "DailyActivity": {
+      "title": "DailyActivity",
+      "description": "Daily student activity log for streak tracking, daily XP goals, and heatmap.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "activityDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "xpEarned": { "type": "number" },
+        "activitiesCompleted": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "activityDate", "xpEarned", "activitiesCompleted", "updatedAt"]
+    },
+    "UserAchievement": {
+      "title": "UserAchievement",
+      "description": "Unlocked achievement badge for a student.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "achievementKey": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "xpReward": { "type": "number" },
+        "unlockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "achievementKey", "name", "description", "xpReward", "unlockedAt"]
+    },
+    "Certificate": {
+      "title": "Certificate",
+      "description": "Private student record of issued course completion certificate with optional server cryptographic seal.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "courseTitle": { "type": "string", "maxLength": 180 },
+        "certificateNumber": { "type": "string", "maxLength": 80 },
+        "verificationHash": { "type": "string", "maxLength": 128 },
+        "verifiedByServer": { "type": "boolean" },
+        "issuedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "studentName", "courseTitle", "certificateNumber", "issuedAt"]
+    },
+    "PublicCertificate": {
+      "title": "PublicCertificate",
+      "description": "Publicly verifiable non-PII certificate record indexed by certificateNumber.",
+      "type": "object",
+      "properties": {
+        "certificateNumber": { "type": "string", "minLength": 4, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "courseTitle": { "type": "string", "maxLength": 180 },
+        "issuedDateLabel": { "type": "string", "maxLength": 60 },
+        "verificationHash": { "type": "string", "maxLength": 128 },
+        "verifiedByServer": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["valid", "revoked"] },
+        "issuedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["certificateNumber", "userId", "studentName", "courseTitle", "issuedDateLabel", "status", "issuedAt"]
+    },
+    "FinalProject": {
+      "title": "FinalProject",
+      "description": "Capstone final Python project submission and instructor/admin review.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "projectTitle": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "submittedCode": { "type": "string", "maxLength": 20000 },
+        "repoUrl": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["draft", "submitted", "approved"] },
+        "score": { "type": "number" },
+        "feedback": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "studentName", "projectTitle", "submittedCode", "status", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Platform-wide announcement published by staff.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "category": { "type": "string", "enum": ["general", "curriculum", "challenge", "maintenance"] },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "category", "authorName", "createdAt"]
+    },
+    "DiscussionPost": {
+      "title": "DiscussionPost",
+      "description": "Community Q&A thread tied to a day or project with category and moderation metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dayNumber": { "type": "number" },
+        "category": { "type": "string", "enum": ["question", "solution", "project", "bug"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "bestAnswerReplyId": { "type": "string", "maxLength": 128 },
+        "reported": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "dayNumber", "title", "body", "createdAt"]
+    },
+    "DiscussionReply": {
+      "title": "DiscussionReply",
+      "description": "Reply to a community discussion thread with optional instructor verification.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorRole": { "type": "string", "enum": ["student", "instructor", "admin"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "isVerifiedAnswer": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "userId", "authorName", "authorRole", "body", "isVerifiedAnswer", "createdAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin/instructor role assignment record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["admin", "instructor"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only operational audit trail for administrative and instructor actions.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "actorRole": { "type": "string", "enum": ["instructor", "admin"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "BackupSnapshot": {
+      "title": "BackupSnapshot",
+      "description": "Immutable checkpoint metadata for administrator database exports and recovery operations.",
+      "type": "object",
+      "properties": {
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByEmail": { "type": "string", "maxLength": 200 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "operationType": { "type": "string", "enum": ["backup", "recovery"] },
+        "checksum": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "totalDocuments": { "type": "number" },
+        "collectionCounts": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["createdByUid", "createdByEmail", "label", "operationType", "checksum", "totalDocuments", "collectionCounts", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Private user account records." },
+    "/leaderboard/{userId}": { "schema": { "$ref": "#/entities/LeaderboardProfile" }, "description": "Public non-PII student XP rankings." },
+    "/courses/{courseId}": { "schema": { "$ref": "#/entities/CourseConfig" }, "description": "Global course configuration." },
+    "/lessons/{lessonId}": { "schema": { "$ref": "#/entities/LessonOverride" }, "description": "Staff-editable curriculum lessons." },
+    "/customQuizzes/{quizId}": { "schema": { "$ref": "#/entities/CustomQuiz" }, "description": "Staff Quiz Builder questions and settings." },
+    "/customExercises/{exId}": { "schema": { "$ref": "#/entities/CustomExercise" }, "description": "Staff multi-tier exercises and unit tests." },
+    "/codeDrafts/{draftId}": { "schema": { "$ref": "#/entities/CodeDraft" }, "description": "Auto-saved per-student code drafts." },
+    "/projects/{projectId}": { "schema": { "$ref": "#/entities/ProjectItem" }, "description": "Project Lab catalog overrides and imported projects." },
+    "/projectProgress/{ppId}": { "schema": { "$ref": "#/entities/ProjectProgress" }, "description": "Student Project Lab milestones and submissions." },
+    "/userProgress/{progressId}": { "schema": { "$ref": "#/entities/UserProgress" }, "description": "Private per-student lesson progress." },
+    "/quizAttempts/{attemptId}": { "schema": { "$ref": "#/entities/QuizAttempt" }, "description": "Immutable quiz attempt history." },
+    "/codingSubmissions/{submissionId}": { "schema": { "$ref": "#/entities/CodingSubmission" }, "description": "Immutable coding challenge submissions." },
+    "/xpTransactions/{txId}": { "schema": { "$ref": "#/entities/XpTransaction" }, "description": "Immutable XP transaction ledger." },
+    "/dailyActivity/{activityId}": { "schema": { "$ref": "#/entities/DailyActivity" }, "description": "Daily streak and heatmap logs." },
+    "/userAchievements/{uaId}": { "schema": { "$ref": "#/entities/UserAchievement" }, "description": "Unlocked student badges." },
+    "/certificates/{certId}": { "schema": { "$ref": "#/entities/Certificate" }, "description": "Student completion certificates." },
+    "/publicCertificates/{certNumber}": { "schema": { "$ref": "#/entities/PublicCertificate" }, "description": "Public non-PII certificate verification lookup." },
+    "/finalProjects/{userId}": { "schema": { "$ref": "#/entities/FinalProject" }, "description": "Capstone project submissions." },
+    "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Platform announcements." },
+    "/discussions/{postId}": { "schema": { "$ref": "#/entities/DiscussionPost" }, "description": "Community Q&A threads." },
+    "/discussionReplies/{replyId}": { "schema": { "$ref": "#/entities/DiscussionReply" }, "description": "Threaded replies to community Q&A." },
+    "/admins/{userId}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Trusted administrator and instructor registry." },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable admin & instructor audit trail." },
+    "/backupSnapshots/{snapshotId}": { "schema": { "$ref": "#/entities/BackupSnapshot" }, "description": "Admin database backup & recovery checkpoints." }
+  }
+}
