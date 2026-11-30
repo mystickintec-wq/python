@@ -6,27 +6,32 @@ import {
   Cpu,
   HelpCircle,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Trophy,
   XCircle,
 } from 'lucide-react';
 import { PythonEditor } from '../components/PythonEditor';
+import { SmartExamCenter } from '../components/SmartExamCenter';
 import { useApp } from '../context/AppContext';
 import { MULTI_TOPIC_SPEED_QUIZ, PRACTICE_CHALLENGES } from '../data/practiceArena';
 import { ACADEMY_DEEP_LINK_EVENT, DEEP_LINK_STORAGE_KEYS } from '../lib/academySearch';
 import { computeQuizScore } from '../lib/gamification';
 import type { PracticeCategory, QuizQuestion } from '../types';
 
-const ARENA_TABS: { key: PracticeCategory; label: string; icon: React.ReactNode }[] = [
+type ArenaTab = PracticeCategory | 'smart_exams';
+
+const ARENA_TABS: { key: ArenaTab; label: string; icon: React.ReactNode }[] = [
   { key: 'algorithms', label: 'Algorithm Challenges', icon: <Cpu className="w-4 h-4" /> },
   { key: 'debugging', label: 'Debugging Tasks', icon: <Bug className="w-4 h-4" /> },
   { key: 'completion', label: 'Code Completion', icon: <Code2 className="w-4 h-4" /> },
   { key: 'speed_quiz', label: 'Multi-Topic Quizzes', icon: <HelpCircle className="w-4 h-4" /> },
+  { key: 'smart_exams', label: 'Smart Exams (6 Levels)', icon: <ShieldCheck className="w-4 h-4" /> },
 ];
 
 export const PracticeArenaView: React.FC = () => {
   const { xpTransactions, awardBonusXp, customQuizzes } = useApp();
-  const [activeTab, setActiveTab] = useState<PracticeCategory>('algorithms');
+  const [activeTab, setActiveTab] = useState<ArenaTab>('algorithms');
   const [selectedId, setSelectedId] = useState<string>(PRACTICE_CHALLENGES[0].id);
 
   useEffect(() => {
@@ -94,9 +99,9 @@ export const PracticeArenaView: React.FC = () => {
   const activeQuiz =
     practiceQuizzes.find((q) => q.id === selectedQuizId) || practiceQuizzes[0];
 
-  const handleTabSwitch = (tab: PracticeCategory) => {
+  const handleTabSwitch = (tab: ArenaTab) => {
     setActiveTab(tab);
-    if (tab !== 'speed_quiz') {
+    if (tab !== 'speed_quiz' && tab !== 'smart_exams') {
       const first = PRACTICE_CHALLENGES.find((c) => c.category === tab);
       if (first) setSelectedId(first.id);
     }
@@ -165,7 +170,9 @@ export const PracticeArenaView: React.FC = () => {
         ))}
       </div>
 
-      {activeTab !== 'speed_quiz' ? (
+      {activeTab === 'smart_exams' ? (
+        <SmartExamCenter />
+      ) : activeTab !== 'speed_quiz' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Left Challenge Selector */}
           <div className="lg:col-span-4 space-y-3">

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Award,
   BookOpen,
+  Bug,
   Code2,
   Database,
   FolderGit2,
@@ -16,8 +17,10 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
+import { AdminBetaPanel } from '../components/AdminBetaPanel';
 import { AdminOperationsPanel } from '../components/AdminOperationsPanel';
 import { AdminQuizBuilder } from '../components/AdminQuizBuilder';
+import { AdminTelemetryCard } from '../components/AdminTelemetryCard';
 import { useApp } from '../context/AppContext';
 import { BRAND_LOGO_URL, SOURCE_REPOSITORY_URL } from '../data/curriculum';
 import { PROJECT_LAB_SOURCE_URL } from '../data/projectLab';
@@ -41,6 +44,7 @@ type AdminTab =
   | 'community'
   | 'certificates'
   | 'announcements'
+  | 'beta'
   | 'operations';
 
 export const AdminView: React.FC = () => {
@@ -265,6 +269,7 @@ export const AdminView: React.FC = () => {
     { id: 'community', label: `Moderation (${reportedCount})`, icon: MessageSquare },
     { id: 'certificates', label: `Certificates (${adminPublicCertificates.length})`, icon: ShieldCheck, adminOnly: true },
     { id: 'announcements', label: `Announcements (${announcements.length})`, icon: Megaphone },
+    { id: 'beta', label: 'Beta & Anti-Cheat', icon: Bug, adminOnly: true },
     { id: 'operations', label: 'Backups, Audit & Launch', icon: Database, adminOnly: true },
   ];
 
@@ -404,6 +409,8 @@ export const AdminView: React.FC = () => {
               </div>
             </div>
           )}
+
+          {isAdmin && <AdminTelemetryCard />}
 
           {/* Content Source Attribution Registry */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1730] p-6 space-y-4">
@@ -1235,7 +1242,9 @@ export const AdminView: React.FC = () => {
           </div>
         </div>
       )}
-      {/* TAB 11: BACKUPS, AUDIT LOGS & LAUNCH READINESS */}
+      {/* TAB 11: CONTROLLED BETA & XP INTEGRITY */}
+      {tab === 'beta' && isAdmin && <AdminBetaPanel />}
+      {/* TAB 12: BACKUPS, AUDIT LOGS & LAUNCH READINESS */}
       {tab === 'operations' && isAdmin && <AdminOperationsPanel />}
     </div>
   );

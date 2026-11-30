@@ -14,9 +14,9 @@ import {
   Upload,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { validateBackupArchive } from '../lib/adminOperations';
+import { validateBackupArchive, type BackupRecoveryScope } from '../lib/adminOperations';
 import { checkServerGraderHealth, type ServerHealthStatus } from '../lib/serverGraderClient';
-import type { BackupArchivePayload } from '../types';
+import type { BackupArchivePayload, BackupCompletenessReport } from '../types';
 
 interface LaunchCheckItem {
   id: string;
@@ -55,6 +55,11 @@ export const AdminOperationsPanel: React.FC = () => {
   // Recovery state
   const [parsedArchive, setParsedArchive] = useState<BackupArchivePayload | null>(null);
   const [restorableCount, setRestorableCount] = useState(0);
+  const [studentDocCount, setStudentDocCount] = useState(0);
+  const [certificateDocCount, setCertificateDocCount] = useState(0);
+  const [parsedCompleteness, setParsedCompleteness] = useState<BackupCompletenessReport | null>(null);
+  const [recoveryScope, setRecoveryScope] = useState<BackupRecoveryScope>('curriculum_only');
+  const [preserveExistingStudents, setPreserveExistingStudents] = useState(true);
   const [archiveError, setArchiveError] = useState<string | null>(null);
   const [recovering, setRecovering] = useState(false);
 
@@ -73,9 +78,7 @@ export const AdminOperationsPanel: React.FC = () => {
     } catch {
       // ignore
     }
-    return {
-      email_auth: true,
-    };
+    return {};
   });
 
   const probeServer = async () => {
@@ -128,6 +131,9 @@ export const AdminOperationsPanel: React.FC = () => {
     setArchiveError(null);
     setParsedArchive(null);
     setRestorableCount(0);
+    setStudentDocCount(0);
+    setCertificateDocCount(0);
+    setParsedCompleteness(null);
 
     try {
       const raw = await file.text();
@@ -138,9 +144,12 @@ export const AdminOperationsPanel: React.FC = () => {
       }
       setParsedArchive(validation.archive);
       setRestorableCount(validation.restorableDocCount);
+      setStudentDocCount(validation.studentDocCount);
+      setCertificateDocCount(validation.certificateDocCount);
+      setParsedCompleteness(validation.completeness || null);
       notify(
         'Backup Integrity Verified',
-        `SHA-256 checksum matched (${validation.restorableDocCount} restorable configuration/curriculum records).`,
+        `SHA-256 matched (${validation.restorableDocCount} curriculum, ${validation.studentDocCount} student, ${validation.certificateDocCount} certificate docs).`,
         'success'
       );
     } catch {
@@ -152,9 +161,15 @@ export const AdminOperationsPanel: React.FC = () => {
     if (!parsedArchive) return;
     setRecovering(true);
     try {
-      await recoverDatabaseBackup(parsedArchive);
+      await recoverDatabaseBackup(parsedArchive, {
+        scope: recoveryScope,
+        preserveExistingStudentData: preserveExistingStudents,
+      });
       setParsedArchive(null);
       setRestorableCount(0);
+      setStudentDocCount(0);
+      setCertificateDocCount(0);
+      setParsedCompleteness(null);
     } finally {
       setRecovering(false);
     }
@@ -176,19 +191,19 @@ export const AdminOperationsPanel: React.FC = () => {
     () => [
       {
         id: 'email_auth',
-        label: 'Enable Email/Password authentication in Firebase if required',
-        autoStatus: 'pass',
-        detail: 'Email/Password registration, login, and password recovery UI are active.',
+        label: 'Enable Email/Password provider in Firebase Console (if offering email signup & password reset)',
+        detail:
+          'Google Sign-In is provisioned by default. Enable Email/Password under Firebase Console → Authentication → Sign-in method before testing email signup and password reset emails.',
       },
       {
         id: 'google_signin',
-        label: 'Test Google Sign-In',
-        detail: 'Sign in with Google popup and confirm user profile + leaderboard bootstrap.',
+        label: 'Test Google Sign-In with a Beta Invite Code',
+        detail: 'Open /?invite=<CODE> in an incognito window, sign in with a test Google account, and confirm beta_tester tagging.',
       },
       {
         id: 'register_recovery',
-        label: 'Test registration and password recovery',
-        detail: 'Register a test student email, verify inbox link, and test password reset.',
+        label: 'Test email registration, password reset delivery, data export, and account deletion',
+        detail: 'Verify inbox receipt for password reset, download JSON export from Dashboard, and delete the disposable test account.',
       },
       {
         id: 'curriculum_90',
@@ -313,9 +328,9 @@ export const AdminOperationsPanel: React.FC = () => {
             </h2>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            Exports all platform configuration, 30-day lesson overrides, quizzes, exercises, Project Lab items,
-            announcements, leaderboard standings, public certificates, student submissions, and account records into
-            a SHA-256 checksummed JSON archive and logs a checkpoint.
+            Exports all 24 operational collections (code-quest-backup-v2): curriculum, settings, student accounts,
+            progress, XP ledger, streaks, achievements, quiz/coding history, code drafts, private &amp; public
+            certificates, and beta invites/feedback with SHA-256 verification and completeness validation.
           </p>
 
           <div className="space-y-1.5">
@@ -338,7 +353,7 @@ export const AdminOperationsPanel: React.FC = () => {
             className="w-full py-2.5 px-4 rounded-lg bg-[#D4A84B] hover:bg-[#E4BA5E] text-[#060E1F] text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
           >
             {exporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-            {exporting ? 'Exporting & Hashing Backup...' : 'Export Verified JSON Backup'}
+            {exporting ? 'Exporting & Verifying 24 Collections...' : 'Export Complete Verified Backup (v2)'}
           </button>
         </form>
 
@@ -351,9 +366,9 @@ export const AdminOperationsPanel: React.FC = () => {
             </h2>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            Upload a previously exported Code Quest JSON archive. The platform verifies its SHA-256 checksum
-            before restoring course settings, lesson overrides, custom quizzes, multi-tier exercises, custom projects,
-            and announcements without erasing student progress.
+            Upload a Code Quest v1 or v2 JSON backup. Verifies SHA-256 integrity, checks student/certificate
+            completeness, and restores either curriculum only or missing student progress &amp; certificates while
+            preserving active student records by default.
           </p>
 
           <label className="flex flex-col items-center justify-center gap-2 p-4 rounded-lg border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[#D4A84B] cursor-pointer text-center">
@@ -376,16 +391,49 @@ export const AdminOperationsPanel: React.FC = () => {
           )}
 
           {parsedArchive && (
-            <div className="p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800 space-y-2.5 text-xs">
+            <div className="p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800 space-y-3 text-xs">
               <div className="flex items-center justify-between gap-2 text-emerald-800 dark:text-[#5FFFA8] font-semibold">
                 <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4" /> SHA-256 Verified: {parsedArchive.label}
+                  <ShieldCheck className="w-4 h-4" /> SHA-256 Verified ({parsedArchive.schemaVersion})
                 </span>
-                <span className="font-mono">{restorableCount} docs</span>
+                <span className="font-mono">
+                  {parsedCompleteness?.isComplete ? 'Complete (24/24)' : 'Partial Archive'}
+                </span>
               </div>
-              <p className="font-mono text-[11px] text-slate-600 dark:text-slate-300 break-all">
-                Checksum: {parsedArchive.checksum.slice(0, 32)}…
-              </p>
+              <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+                <div className="p-2 rounded bg-white/70 dark:bg-[#071022]">
+                  Curriculum: {restorableCount}
+                </div>
+                <div className="p-2 rounded bg-white/70 dark:bg-[#071022]">
+                  Student Docs: {studentDocCount}
+                </div>
+                <div className="p-2 rounded bg-white/70 dark:bg-[#071022]">
+                  Certificates: {certificateDocCount}
+                </div>
+              </div>
+              <div className="space-y-2 pt-1">
+                <select
+                  value={recoveryScope}
+                  onChange={(e) => setRecoveryScope(e.target.value as BackupRecoveryScope)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-[#071022] text-xs text-[#0A1931] dark:text-slate-100"
+                >
+                  <option value="curriculum_only">Curriculum &amp; Settings Only (Never touches students)</option>
+                  <option value="full_disaster_recovery">
+                    Full Disaster Recovery (Curriculum + Student Progress + Certificates)
+                  </option>
+                </select>
+                {recoveryScope === 'full_disaster_recovery' && (
+                  <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={preserveExistingStudents}
+                      onChange={(e) => setPreserveExistingStudents(e.target.checked)}
+                      className="rounded border-slate-300 text-[#D4A84B]"
+                    />
+                    Preserve existing student progress &amp; certificates (restore missing records only)
+                  </label>
+                )}
+              </div>
               <button
                 type="button"
                 disabled={recovering}
@@ -393,7 +441,11 @@ export const AdminOperationsPanel: React.FC = () => {
                 className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
               >
                 {recovering ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-                {recovering ? 'Restoring Configuration & Curriculum...' : `Restore ${restorableCount} Verified Documents`}
+                {recovering
+                  ? 'Executing Verified Recovery...'
+                  : recoveryScope === 'full_disaster_recovery'
+                  ? `Execute Full Recovery (${restorableCount + studentDocCount + certificateDocCount} docs)`
+                  : `Restore Curriculum & Settings (${restorableCount} docs)`}
               </button>
             </div>
           )}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Award,
+  Bug,
   ChevronDown,
   LogOut,
   Menu,
@@ -35,6 +36,7 @@ export const Navbar: React.FC = () => {
     myLeaderboard,
     isInstructorOrAdmin,
     openAuthModal,
+    openBetaFeedback,
     signOut,
     theme,
     toggleTheme,
@@ -251,6 +253,19 @@ export const Navbar: React.FC = () => {
                     <button
                       type="button"
                       role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        openBetaFeedback();
+                      }}
+                      className="w-full px-4 py-2 text-left text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#112447] flex items-center gap-2.5"
+                    >
+                      <Bug className="w-4 h-4 text-[#D4A84B]" />
+                      Beta Guide &amp; Bug Report
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
                       onClick={toggleTheme}
                       className="w-full px-4 py-2 text-left text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#112447] flex items-center gap-2.5"
                     >
@@ -281,13 +296,24 @@ export const Navbar: React.FC = () => {
               )}
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={openAuthModal}
-              className="px-4 py-2 rounded-lg bg-[#D4A84B] hover:bg-[#E4BA5E] text-[#060E1F] font-semibold text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Sign In
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={openBetaFeedback}
+                className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-[#D4A84B] transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
+                title="Beta Testing Guide & Bug Report"
+              >
+                <Bug className="w-3.5 h-3.5 text-[#D4A84B]" />
+                Beta
+              </button>
+              <button
+                type="button"
+                onClick={openAuthModal}
+                className="px-4 py-2 rounded-lg bg-[#D4A84B] hover:bg-[#E4BA5E] text-[#060E1F] font-semibold text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Sign In
+              </button>
+            </div>
           )}
           </div>
 
@@ -342,6 +368,17 @@ export const Navbar: React.FC = () => {
                 {extra.label}
               </button>
             ))}
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                openBetaFeedback();
+              }}
+              className="block w-full text-left px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
+              Beta Guide &amp; Bug Report
+            </button>
 
             {isInstructorOrAdmin && (
               <button

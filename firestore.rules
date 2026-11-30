@@ -58,20 +58,22 @@ service cloud.firestore {
     // ---------------------------------------------------------
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'avatarUrl', 'role', 'dailyGoalXp', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'fullName', 'email', 'avatarUrl', 'role', 'dailyGoalXp', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'avatarUrl', 'role', 'dailyGoalXp', 'accountType', 'cohortTag', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && isValidString(data.fullName, 1, 120)
         && isValidString(data.email, 3, 200)
         && isValidString(data.avatarUrl, 0, 500)
         && data.role in ['student', 'instructor', 'admin']
         && data.dailyGoalXp is number && data.dailyGoalXp >= 20 && data.dailyGoalXp <= 2000
+        && (!('accountType' in data) || data.accountType in ['production', 'beta_tester', 'test'])
+        && (!('cohortTag' in data) || isValidString(data.cohortTag, 0, 60))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidLeaderboard(data) {
       return data.keys().hasAll(['uid', 'displayName', 'avatarUrl', 'totalXp', 'currentLevel', 'currentStreak', 'longestStreak', 'completedDaysCount', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'avatarUrl', 'totalXp', 'weeklyXp', 'monthlyXp', 'periodWeek', 'periodMonth', 'currentLevel', 'currentStreak', 'longestStreak', 'completedDaysCount', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'avatarUrl', 'totalXp', 'weeklyXp', 'monthlyXp', 'periodWeek', 'periodMonth', 'currentLevel', 'currentStreak', 'longestStreak', 'completedDaysCount', 'lastTxId', 'accountType', 'cohortTag', 'updatedAt'])
         && isValidId(data.uid)
         && isValidString(data.displayName, 1, 120)
         && isValidString(data.avatarUrl, 0, 500)
@@ -84,17 +86,23 @@ service cloud.firestore {
         && data.currentStreak is number && data.currentStreak >= 0 && data.currentStreak <= 1000
         && data.longestStreak is number && data.longestStreak >= 0 && data.longestStreak <= 1000
         && data.completedDaysCount is number && data.completedDaysCount >= 0 && data.completedDaysCount <= 30
+        && (!('lastTxId' in data) || isValidId(data.lastTxId))
+        && (!('accountType' in data) || data.accountType in ['production', 'beta_tester', 'test'])
+        && (!('cohortTag' in data) || isValidString(data.cohortTag, 0, 60))
         && data.updatedAt is timestamp;
     }
 
     function isValidCourse(data) {
       return data.keys().hasAll(['title', 'description', 'sourceRepository', 'unlockMode', 'allowReplayXp', 'updatedAt'])
-        && data.keys().hasOnly(['title', 'description', 'sourceRepository', 'unlockMode', 'allowReplayXp', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'description', 'sourceRepository', 'unlockMode', 'allowReplayXp', 'betaMode', 'betaCohortTag', 'betaInstructions', 'updatedAt'])
         && isValidString(data.title, 1, 160)
         && isValidString(data.description, 1, 1000)
         && isValidString(data.sourceRepository, 1, 300)
         && data.unlockMode in ['progressive', 'open']
         && data.allowReplayXp is bool
+        && (!('betaMode' in data) || data.betaMode in ['invite_only', 'open'])
+        && (!('betaCohortTag' in data) || isValidString(data.betaCohortTag, 0, 60))
+        && (!('betaInstructions' in data) || isValidString(data.betaInstructions, 0, 2000))
         && data.updatedAt is timestamp;
     }
 
@@ -241,13 +249,20 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidXpSourceKey(key) {
+      return isValidString(key, 3, 120)
+        && key.matches('^(day_([1-9]|[12][0-9]|30)_(lesson|challenge|quiz|tier1|tier2|tier3)|ach_[a-zA-Z0-9_\\-]+|streak_bonus_[a-zA-Z0-9_\\-]+|daily_sprint_[0-9]{4}-[0-9]{2}-[0-9]{2}|weekly_(consistency|builder)_[0-9]{4}-W[0-9]{2}|smart_exam_[a-zA-Z0-9_\\-]+|zero_(ex|quiz)_[a-zA-Z0-9_\\-]+|bmap_(ex|quiz)_[0-9]+|mastery_[a-zA-Z0-9_\\-]+|practice(_quiz)?_[a-zA-Z0-9_\\-]+|project_[a-zA-Z0-9_\\-]+)$');
+    }
+
     function isValidXpTransaction(data) {
       return data.keys().hasAll(['userId', 'amount', 'reason', 'sourceKey', 'createdAt'])
-        && data.keys().hasOnly(['userId', 'amount', 'reason', 'sourceKey', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'amount', 'reason', 'sourceKey', 'verificationHash', 'verifiedByServer', 'createdAt'])
         && isValidId(data.userId)
         && data.amount is number && data.amount > 0 && data.amount <= 500
         && isValidString(data.reason, 1, 240)
-        && isValidString(data.sourceKey, 1, 120)
+        && isValidXpSourceKey(data.sourceKey)
+        && (!('verificationHash' in data) || isValidString(data.verificationHash, 0, 128))
+        && (!('verifiedByServer' in data) || data.verifiedByServer is bool)
         && data.createdAt is timestamp;
     }
 
@@ -383,6 +398,37 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidBetaInvite(data) {
+      return data.keys().hasAll(['code', 'cohortTag', 'maxUses', 'usedCount', 'active', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'cohortTag', 'maxUses', 'usedCount', 'active', 'note', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isValidString(data.code, 4, 40) && data.code.matches('^[A-Z0-9_\\-]+$')
+        && isValidString(data.cohortTag, 1, 60)
+        && data.maxUses is number && data.maxUses >= 1 && data.maxUses <= 500
+        && data.usedCount is number && data.usedCount >= 0 && data.usedCount <= data.maxUses
+        && data.active is bool
+        && (!('note' in data) || isValidString(data.note, 0, 200))
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBetaFeedback(data) {
+      return data.keys().hasAll(['userId', 'authorName', 'category', 'severity', 'pageView', 'summary', 'details', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'authorName', 'cohortTag', 'category', 'severity', 'pageView', 'summary', 'details', 'status', 'adminNote', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && isValidString(data.authorName, 1, 120)
+        && (!('cohortTag' in data) || isValidString(data.cohortTag, 0, 60))
+        && data.category in ['bug', 'feedback', 'content', 'ux']
+        && data.severity in ['low', 'medium', 'high']
+        && isValidString(data.pageView, 1, 60)
+        && isValidString(data.summary, 3, 180)
+        && isValidString(data.details, 5, 3000)
+        && data.status in ['open', 'in_review', 'resolved']
+        && (!('adminNote' in data) || isValidString(data.adminNote, 0, 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // Collection Rules
     // ---------------------------------------------------------
@@ -413,12 +459,12 @@ service cloud.firestore {
             && incoming().email == existing().email
             && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'avatarUrl', 'dailyGoalXp', 'updatedAt'])) ||
           (isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'avatarUrl', 'role', 'dailyGoalXp', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'avatarUrl', 'role', 'dailyGoalXp', 'accountType', 'cohortTag', 'updatedAt']))
         );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
-    // 2. Leaderboard (Public Non-PII Profiles, monotonic bounded XP)
+    // 2. Leaderboard (Public Non-PII Profiles, atomic XP ledger coupling & anti-cheat)
     match /leaderboard/{userId} {
       allow get: if isValidId(userId);
       allow list: if resource.data.totalXp >= 0;
@@ -440,10 +486,24 @@ service cloud.firestore {
           (isOwner(userId)
             && incoming().totalXp >= existing().totalXp
             && (incoming().totalXp - existing().totalXp) <= 500
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'totalXp', 'weeklyXp', 'monthlyXp', 'periodWeek', 'periodMonth', 'currentLevel', 'currentStreak', 'longestStreak', 'completedDaysCount', 'updatedAt'])) ||
+            && incoming().completedDaysCount >= existing().completedDaysCount
+            && (incoming().completedDaysCount - existing().completedDaysCount) <= 1
+            && incoming().longestStreak >= existing().longestStreak
+            && (
+              incoming().totalXp == existing().totalXp ||
+              (
+                ('lastTxId' in incoming())
+                && isValidId(incoming().lastTxId)
+                && (!('lastTxId' in existing()) || incoming().lastTxId != existing().lastTxId)
+                && existsAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId))
+                && getAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId)).data.userId == request.auth.uid
+                && (incoming().totalXp - existing().totalXp) == getAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId)).data.amount
+              )
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'totalXp', 'weeklyXp', 'monthlyXp', 'periodWeek', 'periodMonth', 'currentLevel', 'currentStreak', 'longestStreak', 'completedDaysCount', 'lastTxId', 'updatedAt'])) ||
           isAdmin()
         );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
     // 3. Courses (Public Read, Admin-Only Write)
@@ -458,7 +518,7 @@ service cloud.firestore {
         && isValidId(courseId)
         && isValidCourse(incoming())
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'sourceRepository', 'unlockMode', 'allowReplayXp', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'sourceRepository', 'unlockMode', 'allowReplayXp', 'betaMode', 'betaCohortTag', 'betaInstructions', 'updatedAt']);
       allow delete: if isValidId(courseId) && isAdmin();
     }
 
@@ -514,10 +574,10 @@ service cloud.firestore {
       allow delete: if isValidId(exId) && isStaff();
     }
 
-    // 7. Auto-Saved Code Drafts (Owner Only)
+    // 7. Auto-Saved Code Drafts (Owner + Admin Backup Read)
     match /codeDrafts/{draftId} {
       allow get: if isValidId(draftId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(draftId)
         && isValidCodeDraft(incoming())
@@ -586,11 +646,11 @@ service cloud.firestore {
     // 10. User Progress (Owner + Admin Only, monotonic XP flags)
     match /userProgress/{progressId} {
       allow get: if isValidId(progressId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(progressId)
         && isValidProgress(incoming())
-        && incoming().userId == request.auth.uid
+        && (incoming().userId == request.auth.uid || isAdmin())
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
         && isValidId(progressId)
@@ -612,11 +672,11 @@ service cloud.firestore {
     // 11. Quiz Attempts (Immutable Audit Trail)
     match /quizAttempts/{attemptId} {
       allow get: if isValidId(attemptId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(attemptId)
         && isValidQuizAttempt(incoming())
-        && incoming().userId == request.auth.uid
+        && (incoming().userId == request.auth.uid || isAdmin())
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(attemptId) && isAdmin();
@@ -625,24 +685,27 @@ service cloud.firestore {
     // 12. Coding Submissions (Immutable Audit Trail)
     match /codingSubmissions/{submissionId} {
       allow get: if isValidId(submissionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(submissionId)
         && isValidCodingSubmission(incoming())
-        && incoming().userId == request.auth.uid
+        && (incoming().userId == request.auth.uid || isAdmin())
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(submissionId) && isAdmin();
     }
 
-    // 13. XP Transactions (Immutable Anti-Duplicate Ledger)
+    // 13. XP Transactions (Immutable Anti-Duplicate Deterministic Ledger)
     match /xpTransactions/{txId} {
       allow get: if isValidId(txId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(txId)
         && isValidXpTransaction(incoming())
-        && (incoming().userId == request.auth.uid || isAdmin())
+        && (
+          (incoming().userId == request.auth.uid && txId == request.auth.uid + '_' + incoming().sourceKey) ||
+          isAdmin()
+        )
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(txId) && isAdmin();
@@ -651,11 +714,11 @@ service cloud.firestore {
     // 14. Daily Activity (Streak & Heatmap Logs)
     match /dailyActivity/{activityId} {
       allow get: if isValidId(activityId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(activityId)
         && isValidDailyActivity(incoming())
-        && incoming().userId == request.auth.uid
+        && (incoming().userId == request.auth.uid || isAdmin())
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
         && isValidId(activityId)
@@ -676,7 +739,7 @@ service cloud.firestore {
     // 15. User Achievements (Immutable Badge Unlocks)
     match /userAchievements/{uaId} {
       allow get: if isValidId(uaId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(uaId)
         && isValidAchievement(incoming())
@@ -689,11 +752,11 @@ service cloud.firestore {
     // 16. Private Student Certificates
     match /certificates/{certId} {
       allow get: if isValidId(certId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(certId)
         && isValidCertificate(incoming())
-        && (incoming().userId == request.auth.uid || isAdmin())
+        && ((incoming().userId == request.auth.uid && certId == request.auth.uid + '_python30') || isAdmin())
         && incoming().issuedAt == request.time;
       allow update: if false;
       allow delete: if isValidId(certId) && isAdmin();
@@ -705,6 +768,7 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isSignedIn()
         && isValidId(certNumber)
+        && certNumber.matches('^PY30-[A-Z0-9]{6}-[0-9]{4}$')
         && isValidPublicCertificate(incoming())
         && incoming().certificateNumber == certNumber
         && incoming().status == 'valid'
@@ -859,6 +923,57 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if false;
+    }
+
+    // 25. Controlled Beta Invite Codes (Exact-Code Validation, Admin-Managed)
+    match /betaInvites/{inviteCode} {
+      allow get: if isValidId(inviteCode);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(inviteCode)
+        && isValidBetaInvite(incoming())
+        && incoming().code == inviteCode
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(inviteCode)
+        && isValidBetaInvite(incoming())
+        && incoming().code == existing().code
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().active == true
+            && existing().usedCount < existing().maxUses
+            && incoming().usedCount == existing().usedCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt'])) ||
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cohortTag', 'maxUses', 'usedCount', 'active', 'note', 'updatedAt']))
+        );
+      allow delete: if isValidId(inviteCode) && isAdmin();
+    }
+
+    // 26. Controlled Beta Bug Reports & Student Feedback
+    match /betaFeedback/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(reportId)
+        && isValidBetaFeedback(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'open'
+        && (!('adminNote' in incoming()) || incoming().adminNote == '')
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && isValidBetaFeedback(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if isValidId(reportId) && isAdmin();
     }
   }
 }

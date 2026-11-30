@@ -5,6 +5,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -21,6 +22,7 @@ import {
   auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
   db,
+  deleteCurrentAuthUser,
   ensureFirestoreNetworkEnabled,
   getDocOfflineAware,
   getDocsOfflineAware,
@@ -62,15 +64,23 @@ import {
   createFullDatabaseBackup,
   recordAuditLog,
   restoreDatabaseFromArchive,
+  type BackupRecoveryScope,
 } from '../lib/adminOperations';
-import { requestCertificateServerSeal, type CapstoneProofPayload } from '../lib/serverGraderClient';
+import {
+  reportClientError,
+  requestCertificateServerSeal,
+  type CapstoneProofPayload,
+} from '../lib/serverGraderClient';
 import { pythonSandbox } from '../lib/pythonSandbox';
 import type {
+  AccountType,
   Announcement,
   AppView,
   AuditLogRecord,
   BackupArchivePayload,
   BackupSnapshotRecord,
+  BetaFeedbackRecord,
+  BetaInviteRecord,
   CertificateRecord,
   CodingSubmission,
   CourseConfig,
@@ -123,12 +133,25 @@ interface AppContextValue {
   isAdmin: boolean;
   isInstructorOrAdmin: boolean;
   signIn: () => Promise<void>;
-  signInGoogleDirect: () => Promise<void>;
+  signInGoogleDirect: (inviteCode?: string) => Promise<void>;
   signInEmailPassword: (email: string, password: string) => Promise<void>;
-  registerEmailPassword: (fullName: string, email: string, password: string) => Promise<void>;
+  registerEmailPassword: (fullName: string, email: string, password: string, inviteCode?: string) => Promise<void>;
+  validateBetaInviteCode: (code: string) => Promise<{ valid: boolean; reason?: string; invite?: BetaInviteRecord }>;
   sendPasswordReset: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
   updateProfileSettings: (fullName: string, dailyGoalXp: number) => Promise<void>;
+  exportPersonalData: () => void;
+  deleteStudentAccount: () => Promise<{ ok: boolean; message: string }>;
+  betaFeedbackOpen: boolean;
+  openBetaFeedback: () => void;
+  closeBetaFeedback: () => void;
+  submitBetaFeedback: (payload: {
+    category: BetaFeedbackRecord['category'];
+    severity: BetaFeedbackRecord['severity'];
+    summary: string;
+    details: string;
+    pageView: string;
+  }) => Promise<boolean>;
 
   // Course, Curriculum & Projects
   courseConfig: CourseConfig;
@@ -171,7 +194,12 @@ interface AppContextValue {
     xpAmount: number,
     quizScore?: number
   ) => Promise<void>;
-  awardBonusXp: (sourceKey: string, reason: string, xpAmount: number) => Promise<number>;
+  awardBonusXp: (
+    sourceKey: string,
+    reason: string,
+    xpAmount: number,
+    options?: { enforceSingleClaim?: boolean; countAsDailyActivity?: boolean }
+  ) => Promise<number>;
   logQuizAttempt: (dayNumber: number, score: number, totalQuestions: number, passed: boolean) => Promise<void>;
   logCodingSubmission: (dayNumber: number, exerciseTitle: string, code: string, status: 'passed' | 'failed' | 'error', output: string) => Promise<void>;
   toggleBookmark: (dayNumber: number) => Promise<void>;
@@ -205,6 +233,8 @@ interface AppContextValue {
   adminPublicCertificates: PublicCertificateRecord[];
   auditLogs: AuditLogRecord[];
   backupSnapshots: BackupSnapshotRecord[];
+  betaInvites: BetaInviteRecord[];
+  betaFeedback: BetaFeedbackRecord[];
   updateCourseSettings: (updates: Partial<CourseConfig>) => Promise<void>;
   saveLessonOverride: (override: Omit<LessonOverride, 'updatedAt'>) => Promise<void>;
   resetLessonOverride: (dayNumber: number) => Promise<void>;
@@ -217,11 +247,23 @@ interface AppContextValue {
   publishAnnouncement: (title: string, message: string, category: Announcement['category']) => Promise<void>;
   deleteAnnouncement: (id: string) => Promise<void>;
   updateUserRole: (uid: string, role: UserRole) => Promise<void>;
+  updateUserAccountType: (uid: string, accountType: AccountType, cohortTag?: string) => Promise<void>;
+  createBetaInvite: (params: { code: string; cohortTag: string; maxUses: number; note?: string }) => Promise<void>;
+  toggleBetaInvite: (code: string, active: boolean) => Promise<void>;
+  deleteBetaInvite: (code: string) => Promise<void>;
+  triageBetaFeedback: (reportId: string, status: BetaFeedbackRecord['status'], adminNotes?: string) => Promise<void>;
   reviewFinalProject: (uid: string, status: 'approved' | 'submitted', score: number, feedback: string) => Promise<void>;
   reviewLabProject: (docId: string, status: 'approved' | 'submitted', score: number, feedback: string) => Promise<void>;
   updatePublicCertificateStatus: (certificateNumber: string, status: 'valid' | 'revoked') => Promise<void>;
   exportDatabaseBackup: (label: string) => Promise<BackupArchivePayload | null>;
-  recoverDatabaseBackup: (archive: BackupArchivePayload) => Promise<{ restoredCount: number; restoredByCollection: Record<string, number> } | null>;
+  recoverDatabaseBackup: (
+    archive: BackupArchivePayload,
+    options?: { scope?: BackupRecoveryScope; preserveExistingStudentData?: boolean }
+  ) => Promise<{
+    restoredCount: number;
+    skippedExistingCount: number;
+    restoredByCollection: Record<string, number>;
+  } | null>;
 
   // Notifications
   toasts: ToastMessage[];
@@ -235,6 +277,10 @@ const DEFAULT_COURSE_CONFIG: CourseConfig = {
   sourceRepository: SOURCE_REPOSITORY_URL,
   unlockMode: 'progressive',
   allowReplayXp: false,
+  betaMode: 'invite_only',
+  betaCohortTag: 'beta-cohort-1',
+  betaInstructions:
+    'Welcome to the controlled Code Quest Beta! Please test: (1) Python From Zero & Day 1 lesson + IDE execution, (2) Smart Examinations & XP tracking, (3) AI Python Tutor & Code Reviewer, and (4) mobile responsiveness. Report any bugs or suggestions using the Beta Feedback button.',
 };
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -248,8 +294,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const initialUrlVerify = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
     const cert = params.get('certificate') || '';
+    const invite = (params.get('invite') || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 32);
     const isVerifyPath = window.location.pathname.toLowerCase().includes('/verify');
-    return { isVerify: Boolean(cert || isVerifyPath), cert };
+    return { isVerify: Boolean(cert || isVerifyPath), cert, invite };
   }, []);
 
   const [activeView, setActiveView] = useState<AppView>(initialUrlVerify.isVerify ? 'verify' : 'home');
@@ -259,6 +306,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [account, setAccount] = useState<UserAccount | null>(null);
+  const inviteAutoOpenedRef = useRef(false);
+
+  useEffect(() => {
+    if (!authLoading && !firebaseUser && initialUrlVerify.invite && !inviteAutoOpenedRef.current) {
+      inviteAutoOpenedRef.current = true;
+      setAuthModalOpen(true);
+    }
+  }, [authLoading, firebaseUser, initialUrlVerify.invite]);
 
   const [courseConfig, setCourseConfig] = useState<CourseConfig>(DEFAULT_COURSE_CONFIG);
   const [lessonOverrides, setLessonOverrides] = useState<Record<number, LessonOverride>>({});
@@ -287,6 +342,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [offlinePersistence] = useState(() => getFirestoreOfflinePersistenceState());
   const lastLeaderboardFetchRef = useRef<number>(0);
   const historyLoadedUidRef = useRef<string | null>(null);
+  const inFlightCoreRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
+  const inFlightHistoryRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
   const studentCoreRef = useRef<{
     account: UserAccount | null;
     myOwnLeaderboard: LeaderboardProfile | null;
@@ -309,6 +366,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [adminPublicCertificates, setAdminPublicCertificates] = useState<PublicCertificateRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [backupSnapshots, setBackupSnapshots] = useState<BackupSnapshotRecord[]>([]);
+  const [betaInvites, setBetaInvites] = useState<BetaInviteRecord[]>([]);
+  const [betaFeedback, setBetaFeedback] = useState<BetaFeedbackRecord[]>([]);
+  const [betaFeedbackOpen, setBetaFeedbackOpen] = useState(false);
+  const pendingBetaBootstrapRef = useRef<{ accountType: AccountType; cohortTag: string } | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const notify = useCallback((title: string, description?: string, tone: ToastMessage['tone'] = 'info') => {
@@ -345,6 +406,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 1200);
     return () => window.clearTimeout(timer);
   }, []);
+
+  // Capture unexpected runtime errors into sanitized server telemetry (zero PII)
+  useEffect(() => {
+    const onError = (event: ErrorEvent) => {
+      if (!event?.message || event.message.includes('ResizeObserver')) return;
+      reportClientError({
+        view: activeView,
+        code: 'window.onerror',
+        message: event.message,
+      });
+    };
+    const onRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason instanceof Error ? event.reason.message : String(event.reason || '');
+      if (!reason || reason.includes('popup-closed-by-user')) return;
+      reportClientError({
+        view: activeView,
+        code: 'unhandledrejection',
+        message: reason,
+      });
+    };
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, [activeView]);
 
   // Keep ref in sync so optimistic mutations can update localStorage cache without extra Firestore reads
   useEffect(() => {
@@ -420,7 +508,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Only bootstrap in Firestore when online and without a fresh cached account for this user
         if (isNavigatorOnline() && (!cachedCore?.isFresh || !cachedCore.data.account)) {
           try {
-            const bootstrapped = await ensureUserBootstrap(user);
+            const pendingBeta = pendingBetaBootstrapRef.current;
+            pendingBetaBootstrapRef.current = null;
+            const bootstrapped = await ensureUserBootstrap(user, pendingBeta || undefined);
             setAccount(bootstrapped);
           } catch (err) {
             console.warn('Bootstrap deferred (offline or transient):', err instanceof Error ? err.message : err);
@@ -447,6 +537,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAdminPublicCertificates([]);
         setAuditLogs([]);
         setBackupSnapshots([]);
+        setBetaInvites([]);
+        setBetaFeedback([]);
         setLastSyncedAt(null);
       }
       setAuthLoading(false);
@@ -600,178 +692,243 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [activeView, loadLeaderboard]);
 
-  // Cached, offline-persistent one-shot fetch for core student state
-  const loadStudentCore = useCallback(async (uid: string, force = false) => {
-    const online = isNavigatorOnline();
-    const cached = readLocalCache<{
-      account: UserAccount | null;
-      myOwnLeaderboard: LeaderboardProfile | null;
-      progressMap: Record<number, UserProgress>;
-      projectProgressMap: Record<string, ProjectProgressRecord>;
-      finalProject: FinalProjectRecord | null;
-      certificate: CertificateRecord | null;
-    }>(CACHE_KEYS.studentCore(uid));
+  // Structured permission-error diagnostic helper for parallel one-shot getDoc/getDocs batches
+  const logQueryFailureIfPermissionError = useCallback(
+    (result: PromiseSettledResult<unknown>, operationType: OperationType, path: string) => {
+      if (result.status !== 'rejected') return;
+      const msg = result.reason instanceof Error ? result.reason.message : String(result.reason);
+      if (msg.toLowerCase().includes('permission')) {
+        try {
+          handleFirestoreError(result.reason, operationType, path);
+        } catch {
+          // Structured FirestoreErrorInfo already logged by handleFirestoreError; preserve partial dashboard rendering
+        }
+      }
+    },
+    []
+  );
 
-    if ((!force || !online) && cached && (cached.isFresh || !online) && cached.data.account) {
-      setAccount(cached.data.account);
-      setMyOwnLeaderboard(cached.data.myOwnLeaderboard);
-      setProgressMap(cached.data.progressMap || {});
-      setProjectProgressMap(cached.data.projectProgressMap || {});
-      setFinalProject(cached.data.finalProject || null);
-      setCertificate(cached.data.certificate || null);
-      setLastSyncedAt(cached.savedAt);
-      return;
-    }
+  // Cached, offline-persistent, deduplicated one-shot fetch for core static & progress student state
+  const loadStudentCore = useCallback(
+    async (uid: string, force = false) => {
+      const online = isNavigatorOnline();
+      const cached = readLocalCache<{
+        account: UserAccount | null;
+        myOwnLeaderboard: LeaderboardProfile | null;
+        progressMap: Record<number, UserProgress>;
+        projectProgressMap: Record<string, ProjectProgressRecord>;
+        finalProject: FinalProjectRecord | null;
+        certificate: CertificateRecord | null;
+      }>(CACHE_KEYS.studentCore(uid));
 
-    setStudentSyncing(true);
-    try {
-      const [userSnap, myLbSnap, progSnap, projectProgSnap, finalProjSnap, certSnap] = await Promise.allSettled([
-        getDocOfflineAware(doc(db, 'users', uid)),
-        getDocOfflineAware(doc(db, 'leaderboard', uid)),
-        getDocsOfflineAware(query(collection(db, 'userProgress'), where('userId', '==', uid))),
-        getDocsOfflineAware(query(collection(db, 'projectProgress'), where('userId', '==', uid))),
-        getDocOfflineAware(doc(db, 'finalProjects', uid)),
-        getDocOfflineAware(doc(db, 'certificates', `${uid}_python30`)),
-      ]);
-
-      const nextAccount =
-        userSnap.status === 'fulfilled' && userSnap.value.exists()
-          ? (userSnap.value.data() as UserAccount)
-          : studentCoreRef.current.account;
-      if (nextAccount) setAccount(nextAccount);
-
-      const nextMyLb =
-        myLbSnap.status === 'fulfilled' && myLbSnap.value.exists()
-          ? (myLbSnap.value.data() as LeaderboardProfile)
-          : studentCoreRef.current.myOwnLeaderboard;
-      setMyOwnLeaderboard(nextMyLb);
-
-      const nextProgressMap: Record<number, UserProgress> = {};
-      if (progSnap.status === 'fulfilled') {
-        progSnap.value.docs.forEach((d) => {
-          const p = d.data() as UserProgress;
-          nextProgressMap[p.dayNumber] = p;
-        });
-        setProgressMap(nextProgressMap);
+      if ((!force || !online) && cached && (cached.isFresh || !online) && cached.data.account) {
+        setAccount(cached.data.account);
+        setMyOwnLeaderboard(cached.data.myOwnLeaderboard);
+        setProgressMap(cached.data.progressMap || {});
+        setProjectProgressMap(cached.data.projectProgressMap || {});
+        setFinalProject(cached.data.finalProject || null);
+        setCertificate(cached.data.certificate || null);
+        setLastSyncedAt(cached.savedAt);
+        return;
       }
 
-      const nextProjectProgressMap: Record<string, ProjectProgressRecord> = {};
-      if (projectProgSnap.status === 'fulfilled') {
-        projectProgSnap.value.docs.forEach((d) => {
-          const rec = { id: d.id, ...(d.data() as ProjectProgressRecord) };
-          nextProjectProgressMap[rec.projectId] = rec;
-        });
-        setProjectProgressMap(nextProjectProgressMap);
+      // Deduplicate concurrent in-flight core fetches for the same user (prevents StrictMode/double-mount double reads)
+      if (!force && inFlightCoreRef.current?.uid === uid) {
+        await inFlightCoreRef.current.promise;
+        return;
       }
 
-      const nextFinalProject =
-        finalProjSnap.status === 'fulfilled'
-          ? finalProjSnap.value.exists()
-            ? (finalProjSnap.value.data() as FinalProjectRecord)
-            : null
-          : studentCoreRef.current.finalProject;
-      setFinalProject(nextFinalProject);
+      const task = (async () => {
+        setStudentSyncing(true);
+        try {
+          const [userSnap, myLbSnap, progSnap, projectProgSnap, finalProjSnap, certSnap] = await Promise.allSettled([
+            getDocOfflineAware(doc(db, 'users', uid)),
+            getDocOfflineAware(doc(db, 'leaderboard', uid)),
+            getDocsOfflineAware(query(collection(db, 'userProgress'), where('userId', '==', uid))),
+            getDocsOfflineAware(query(collection(db, 'projectProgress'), where('userId', '==', uid))),
+            getDocOfflineAware(doc(db, 'finalProjects', uid)),
+            getDocOfflineAware(doc(db, 'certificates', `${uid}_python30`)),
+          ]);
 
-      const nextCertificate =
-        certSnap.status === 'fulfilled'
-          ? certSnap.value.exists()
-            ? { id: certSnap.value.id, ...(certSnap.value.data() as CertificateRecord) }
-            : null
-          : studentCoreRef.current.certificate;
-      setCertificate(nextCertificate);
+          logQueryFailureIfPermissionError(userSnap, OperationType.GET, `users/${uid}`);
+          logQueryFailureIfPermissionError(myLbSnap, OperationType.GET, `leaderboard/${uid}`);
+          logQueryFailureIfPermissionError(progSnap, OperationType.LIST, 'userProgress');
+          logQueryFailureIfPermissionError(projectProgSnap, OperationType.LIST, 'projectProgress');
+          logQueryFailureIfPermissionError(finalProjSnap, OperationType.GET, `finalProjects/${uid}`);
+          logQueryFailureIfPermissionError(certSnap, OperationType.GET, `certificates/${uid}_python30`);
 
-      const snapshot = {
-        account: nextAccount,
-        myOwnLeaderboard: nextMyLb,
-        progressMap: progSnap.status === 'fulfilled' ? nextProgressMap : studentCoreRef.current.progressMap,
-        projectProgressMap:
-          projectProgSnap.status === 'fulfilled' ? nextProjectProgressMap : studentCoreRef.current.projectProgressMap,
-        finalProject: nextFinalProject,
-        certificate: nextCertificate,
-      };
-      studentCoreRef.current = snapshot;
-      writeLocalCache(CACHE_KEYS.studentCore(uid), snapshot, CACHE_TTLS.STUDENT_CORE_MS);
-      setLastSyncedAt(Date.now());
-    } finally {
-      setStudentSyncing(false);
-    }
-  }, []);
+          const nextAccount =
+            userSnap.status === 'fulfilled' && userSnap.value.exists()
+              ? (userSnap.value.data() as UserAccount)
+              : studentCoreRef.current.account;
+          if (nextAccount) setAccount(nextAccount);
 
-  // Lazy, TTL-cached + offline-persistent fetch for Dashboard & Academy activity history
-  const loadUserActivityHistory = useCallback(async (uid: string, force = false) => {
-    const online = isNavigatorOnline();
-    const cached = readLocalCache<{
-      achievements: UserAchievement[];
-      xpTransactions: XpTransaction[];
-      quizAttempts: QuizAttempt[];
-      codingSubmissions: CodingSubmission[];
-      dailyActivities: DailyActivity[];
-    }>(CACHE_KEYS.studentHistory(uid));
+          const nextMyLb =
+            myLbSnap.status === 'fulfilled' && myLbSnap.value.exists()
+              ? (myLbSnap.value.data() as LeaderboardProfile)
+              : studentCoreRef.current.myOwnLeaderboard;
+          setMyOwnLeaderboard(nextMyLb);
 
-    if ((!force || !online) && cached && (cached.isFresh || !online)) {
-      setAchievements(cached.data.achievements || []);
-      setXpTransactions(cached.data.xpTransactions || []);
-      setQuizAttempts(cached.data.quizAttempts || []);
-      setCodingSubmissions(cached.data.codingSubmissions || []);
-      setDailyActivities(cached.data.dailyActivities || []);
-      historyLoadedUidRef.current = uid;
-      return;
-    }
+          const nextProgressMap: Record<number, UserProgress> = {};
+          if (progSnap.status === 'fulfilled') {
+            progSnap.value.docs.forEach((d) => {
+              const p = d.data() as UserProgress;
+              nextProgressMap[p.dayNumber] = p;
+            });
+            setProgressMap(nextProgressMap);
+          }
 
-    setStudentSyncing(true);
-    try {
-      const [achSnap, xpSnap, quizSnap, subSnap, dailySnap] = await Promise.allSettled([
-        getDocsOfflineAware(query(collection(db, 'userAchievements'), where('userId', '==', uid))),
-        getDocsOfflineAware(query(collection(db, 'xpTransactions'), where('userId', '==', uid), limit(250))),
-        getDocsOfflineAware(query(collection(db, 'quizAttempts'), where('userId', '==', uid), limit(50))),
-        getDocsOfflineAware(query(collection(db, 'codingSubmissions'), where('userId', '==', uid), limit(50))),
-        getDocsOfflineAware(query(collection(db, 'dailyActivity'), where('userId', '==', uid), limit(366))),
-      ]);
+          const nextProjectProgressMap: Record<string, ProjectProgressRecord> = {};
+          if (projectProgSnap.status === 'fulfilled') {
+            projectProgSnap.value.docs.forEach((d) => {
+              const rec = { id: d.id, ...(d.data() as ProjectProgressRecord) };
+              nextProjectProgressMap[rec.projectId] = rec;
+            });
+            setProjectProgressMap(nextProjectProgressMap);
+          }
 
-      const nextAch =
-        achSnap.status === 'fulfilled'
-          ? achSnap.value.docs.map((d) => d.data() as UserAchievement)
-          : cached?.data.achievements || [];
-      const nextXp =
-        xpSnap.status === 'fulfilled'
-          ? xpSnap.value.docs.map((d) => ({ id: d.id, ...(d.data() as XpTransaction) }))
-          : cached?.data.xpTransactions || [];
-      const nextQuiz =
-        quizSnap.status === 'fulfilled'
-          ? quizSnap.value.docs.map((d) => ({ id: d.id, ...(d.data() as QuizAttempt) }))
-          : cached?.data.quizAttempts || [];
-      const nextSub =
-        subSnap.status === 'fulfilled'
-          ? subSnap.value.docs.map((d) => ({ id: d.id, ...(d.data() as CodingSubmission) }))
-          : cached?.data.codingSubmissions || [];
-      const nextDaily =
-        dailySnap.status === 'fulfilled'
-          ? dailySnap.value.docs.map((d) => d.data() as DailyActivity)
-          : cached?.data.dailyActivities || [];
+          const nextFinalProject =
+            finalProjSnap.status === 'fulfilled'
+              ? finalProjSnap.value.exists()
+                ? (finalProjSnap.value.data() as FinalProjectRecord)
+                : null
+              : studentCoreRef.current.finalProject;
+          setFinalProject(nextFinalProject);
 
-      if (achSnap.status === 'fulfilled') setAchievements(nextAch);
-      if (xpSnap.status === 'fulfilled') setXpTransactions(nextXp);
-      if (quizSnap.status === 'fulfilled') setQuizAttempts(nextQuiz);
-      if (subSnap.status === 'fulfilled') setCodingSubmissions(nextSub);
-      if (dailySnap.status === 'fulfilled') setDailyActivities(nextDaily);
+          const nextCertificate =
+            certSnap.status === 'fulfilled'
+              ? certSnap.value.exists()
+                ? { id: certSnap.value.id, ...(certSnap.value.data() as CertificateRecord) }
+                : null
+              : studentCoreRef.current.certificate;
+          setCertificate(nextCertificate);
 
-      historyLoadedUidRef.current = uid;
-      writeLocalCache(
-        CACHE_KEYS.studentHistory(uid),
-        {
-          achievements: nextAch,
-          xpTransactions: nextXp,
-          quizAttempts: nextQuiz,
-          codingSubmissions: nextSub,
-          dailyActivities: nextDaily,
-        },
-        CACHE_TTLS.STUDENT_HISTORY_MS
-      );
-      setLastSyncedAt(Date.now());
-    } finally {
-      setStudentSyncing(false);
-    }
-  }, []);
+          const snapshot = {
+            account: nextAccount,
+            myOwnLeaderboard: nextMyLb,
+            progressMap: progSnap.status === 'fulfilled' ? nextProgressMap : studentCoreRef.current.progressMap,
+            projectProgressMap:
+              projectProgSnap.status === 'fulfilled'
+                ? nextProjectProgressMap
+                : studentCoreRef.current.projectProgressMap,
+            finalProject: nextFinalProject,
+            certificate: nextCertificate,
+          };
+          studentCoreRef.current = snapshot;
+          writeLocalCache(CACHE_KEYS.studentCore(uid), snapshot, CACHE_TTLS.STUDENT_CORE_MS);
+          setLastSyncedAt(Date.now());
+        } finally {
+          setStudentSyncing(false);
+          if (inFlightCoreRef.current?.uid === uid) {
+            inFlightCoreRef.current = null;
+          }
+        }
+      })();
+
+      inFlightCoreRef.current = { uid, promise: task };
+      await task;
+    },
+    [logQueryFailureIfPermissionError]
+  );
+
+  // Lazy, TTL-cached, deduplicated one-shot fetch for Dashboard & Academy activity history
+  const loadUserActivityHistory = useCallback(
+    async (uid: string, force = false) => {
+      const online = isNavigatorOnline();
+      const cached = readLocalCache<{
+        achievements: UserAchievement[];
+        xpTransactions: XpTransaction[];
+        quizAttempts: QuizAttempt[];
+        codingSubmissions: CodingSubmission[];
+        dailyActivities: DailyActivity[];
+      }>(CACHE_KEYS.studentHistory(uid));
+
+      if ((!force || !online) && cached && (cached.isFresh || !online)) {
+        setAchievements(cached.data.achievements || []);
+        setXpTransactions(cached.data.xpTransactions || []);
+        setQuizAttempts(cached.data.quizAttempts || []);
+        setCodingSubmissions(cached.data.codingSubmissions || []);
+        setDailyActivities(cached.data.dailyActivities || []);
+        historyLoadedUidRef.current = uid;
+        return;
+      }
+
+      // Deduplicate concurrent in-flight history fetches (e.g. StrictMode double-effect or parallel view hooks)
+      if (!force && inFlightHistoryRef.current?.uid === uid) {
+        await inFlightHistoryRef.current.promise;
+        return;
+      }
+
+      const task = (async () => {
+        setStudentSyncing(true);
+        try {
+          const [achSnap, xpSnap, quizSnap, subSnap, dailySnap] = await Promise.allSettled([
+            getDocsOfflineAware(query(collection(db, 'userAchievements'), where('userId', '==', uid))),
+            getDocsOfflineAware(query(collection(db, 'xpTransactions'), where('userId', '==', uid), limit(250))),
+            getDocsOfflineAware(query(collection(db, 'quizAttempts'), where('userId', '==', uid), limit(50))),
+            getDocsOfflineAware(query(collection(db, 'codingSubmissions'), where('userId', '==', uid), limit(50))),
+            getDocsOfflineAware(query(collection(db, 'dailyActivity'), where('userId', '==', uid), limit(366))),
+          ]);
+
+          logQueryFailureIfPermissionError(achSnap, OperationType.LIST, 'userAchievements');
+          logQueryFailureIfPermissionError(xpSnap, OperationType.LIST, 'xpTransactions');
+          logQueryFailureIfPermissionError(quizSnap, OperationType.LIST, 'quizAttempts');
+          logQueryFailureIfPermissionError(subSnap, OperationType.LIST, 'codingSubmissions');
+          logQueryFailureIfPermissionError(dailySnap, OperationType.LIST, 'dailyActivity');
+
+          const nextAch =
+            achSnap.status === 'fulfilled'
+              ? achSnap.value.docs.map((d) => d.data() as UserAchievement)
+              : cached?.data.achievements || [];
+          const nextXp =
+            xpSnap.status === 'fulfilled'
+              ? xpSnap.value.docs.map((d) => ({ id: d.id, ...(d.data() as XpTransaction) }))
+              : cached?.data.xpTransactions || [];
+          const nextQuiz =
+            quizSnap.status === 'fulfilled'
+              ? quizSnap.value.docs.map((d) => ({ id: d.id, ...(d.data() as QuizAttempt) }))
+              : cached?.data.quizAttempts || [];
+          const nextSub =
+            subSnap.status === 'fulfilled'
+              ? subSnap.value.docs.map((d) => ({ id: d.id, ...(d.data() as CodingSubmission) }))
+              : cached?.data.codingSubmissions || [];
+          const nextDaily =
+            dailySnap.status === 'fulfilled'
+              ? dailySnap.value.docs.map((d) => d.data() as DailyActivity)
+              : cached?.data.dailyActivities || [];
+
+          if (achSnap.status === 'fulfilled') setAchievements(nextAch);
+          if (xpSnap.status === 'fulfilled') setXpTransactions(nextXp);
+          if (quizSnap.status === 'fulfilled') setQuizAttempts(nextQuiz);
+          if (subSnap.status === 'fulfilled') setCodingSubmissions(nextSub);
+          if (dailySnap.status === 'fulfilled') setDailyActivities(nextDaily);
+
+          historyLoadedUidRef.current = uid;
+          writeLocalCache(
+            CACHE_KEYS.studentHistory(uid),
+            {
+              achievements: nextAch,
+              xpTransactions: nextXp,
+              quizAttempts: nextQuiz,
+              codingSubmissions: nextSub,
+              dailyActivities: nextDaily,
+            },
+            CACHE_TTLS.STUDENT_HISTORY_MS
+          );
+          setLastSyncedAt(Date.now());
+        } finally {
+          setStudentSyncing(false);
+          if (inFlightHistoryRef.current?.uid === uid) {
+            inFlightHistoryRef.current = null;
+          }
+        }
+      })();
+
+      inFlightHistoryRef.current = { uid, promise: task };
+      await task;
+    },
+    [logQueryFailureIfPermissionError]
+  );
 
   const ensureDashboardHistory = useCallback(
     async (force = false) => {
@@ -872,13 +1029,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!firebaseUser || !isInstructorOrAdmin || activeView !== 'admin') return;
 
     const unsubProjects = onSnapshot(
-      collection(db, 'finalProjects'),
+      query(collection(db, 'finalProjects'), limit(150)),
       (snap) => setAdminFinalProjects(snap.docs.map((d) => d.data() as FinalProjectRecord)),
       (err) => console.warn('Admin final projects listener:', err.message)
     );
 
     const unsubLabProgress = onSnapshot(
-      collection(db, 'projectProgress'),
+      query(collection(db, 'projectProgress'), limit(200)),
       (snap) => setAdminProjectProgress(snap.docs.map((d) => ({ id: d.id, ...(d.data() as ProjectProgressRecord) }))),
       (err) => console.warn('Admin project progress listener:', err.message)
     );
@@ -887,10 +1044,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let unsubPubCerts = () => {};
     let unsubAudit = () => {};
     let unsubBackups = () => {};
+    let unsubBetaInvites = () => {};
+    let unsubBetaFeedback = () => {};
 
     if (isAdmin) {
       unsubUsers = onSnapshot(
-        collection(db, 'users'),
+        query(collection(db, 'users'), limit(200)),
         (snap) => setAdminUsers(snap.docs.map((d) => d.data() as UserAccount)),
         (err) => console.warn('Admin users listener:', err.message)
       );
@@ -910,6 +1069,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setBackupSnapshots(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BackupSnapshotRecord, 'id'>) }))),
         (err) => console.warn('Backup snapshots listener:', err.message)
       );
+      unsubBetaInvites = onSnapshot(
+        query(collection(db, 'betaInvites'), limit(100)),
+        (snap) => setBetaInvites(snap.docs.map((d) => d.data() as BetaInviteRecord)),
+        (err) => console.warn('Beta invites listener:', err.message)
+      );
+      unsubBetaFeedback = onSnapshot(
+        query(collection(db, 'betaFeedback'), orderBy('createdAt', 'desc'), limit(100)),
+        (snap) =>
+          setBetaFeedback(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BetaFeedbackRecord, 'id'>) }))),
+        (err) => console.warn('Beta feedback listener:', err.message)
+      );
     }
 
     return () => {
@@ -919,6 +1089,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubPubCerts();
       unsubAudit();
       unsubBackups();
+      unsubBetaInvites();
+      unsubBetaFeedback();
     };
   }, [firebaseUser, isAdmin, isInstructorOrAdmin, activeView]);
 
@@ -981,19 +1153,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const openAuthModal = useCallback(() => setAuthModalOpen(true), []);
   const closeAuthModal = useCallback(() => setAuthModalOpen(false), []);
+  const openBetaFeedback = useCallback(() => setBetaFeedbackOpen(true), []);
+  const closeBetaFeedback = useCallback(() => setBetaFeedbackOpen(false), []);
 
-  const signInGoogleDirect = useCallback(async () => {
-    try {
-      await signInWithGoogle();
-      setAuthModalOpen(false);
-      notify('Welcome to Code Quest', 'Signed in with Google. Your Python progress is synced.', 'success');
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Unable to sign in right now.';
-      if (!msg.includes('popup-closed-by-user')) {
-        notify('Sign-in failed', msg, 'error');
+  const validateBetaInviteCode = useCallback(
+    async (rawCode: string): Promise<{ valid: boolean; reason?: string; invite?: BetaInviteRecord }> => {
+      const normalized = rawCode.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+      if (normalized.length < 4 || normalized.length > 32) {
+        return { valid: false, reason: 'Enter a valid Beta Invite Code (4–32 letters/numbers).' };
       }
-    }
-  }, [notify]);
+      try {
+        const snap = await getDocOfflineAware(doc(db, 'betaInvites', normalized));
+        if (!snap.exists()) {
+          return { valid: false, reason: `Invite code "${normalized}" was not found.` };
+        }
+        const invite = snap.data() as BetaInviteRecord;
+        if (!invite.active) {
+          return { valid: false, reason: 'This beta invite code has been paused by an administrator.' };
+        }
+        if ((invite.usedCount || 0) >= (invite.maxUses || 0)) {
+          return { valid: false, reason: 'This beta invite code has reached its maximum seat limit.' };
+        }
+        return { valid: true, invite };
+      } catch {
+        return { valid: false, reason: 'Unable to verify invite code right now. Check your connection.' };
+      }
+    },
+    []
+  );
+
+  const signInGoogleDirect = useCallback(
+    async (inviteCode?: string) => {
+      try {
+        const betaGateActive = (courseConfig.betaMode || 'invite_only') === 'invite_only';
+        let validatedInvite: BetaInviteRecord | undefined;
+        if (betaGateActive && inviteCode?.trim()) {
+          const check = await validateBetaInviteCode(inviteCode);
+          if (!check.valid || !check.invite) {
+            notify('Invalid Beta Invite Code', check.reason || 'Please check your invite code.', 'error');
+            return;
+          }
+          validatedInvite = check.invite;
+          pendingBetaBootstrapRef.current = {
+            accountType: 'beta_tester',
+            cohortTag: validatedInvite.cohortTag || courseConfig.betaCohortTag || 'beta-cohort-1',
+          };
+        }
+
+        const credential = await signInWithGoogle();
+        const user = credential.user;
+
+        // If invite-only beta is active, ensure brand-new Google users without an existing profile have a valid invite code.
+        // Existing accounts and the bootstrapped administrator are never blocked.
+        if (betaGateActive && user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
+          const existingSnap = await getDocOfflineAware(doc(db, 'users', user.uid)).catch(() => null);
+          if (!existingSnap?.exists() && !validatedInvite) {
+            await logoutUser();
+            pendingBetaBootstrapRef.current = null;
+            notify(
+              'Beta Invite Code Required',
+              'New registrations require a valid Beta Invite Code during the controlled beta. Existing students can sign in anytime.',
+              'error'
+            );
+            return;
+          }
+          if (validatedInvite) {
+            await updateDoc(doc(db, 'betaInvites', validatedInvite.code), {
+              usedCount: increment(1),
+              updatedAt: serverTimestamp(),
+            }).catch(() => undefined);
+          }
+        }
+
+        setAuthModalOpen(false);
+        notify('Welcome to Code Quest', 'Signed in with Google. Your Python progress is synced.', 'success');
+      } catch (err: unknown) {
+        pendingBetaBootstrapRef.current = null;
+        const msg = err instanceof Error ? err.message : 'Unable to sign in right now.';
+        if (!msg.includes('popup-closed-by-user')) {
+          notify('Sign-in failed', msg, 'error');
+        }
+      }
+    },
+    [courseConfig.betaMode, courseConfig.betaCohortTag, validateBetaInviteCode, notify]
+  );
 
   const signIn = useCallback(async () => {
     setAuthModalOpen(true);
@@ -1009,12 +1252,82 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const registerEmailPassword = useCallback(
-    async (fullName: string, email: string, password: string) => {
-      await registerWithEmail(fullName, email, password);
-      setAuthModalOpen(false);
-      notify('Account created', 'Welcome to Code Quest! Check your inbox to verify your email.', 'success');
+    async (fullName: string, email: string, password: string, inviteCode?: string) => {
+      const betaGateActive = (courseConfig.betaMode || 'invite_only') === 'invite_only';
+      let validatedInvite: BetaInviteRecord | undefined;
+
+      if (betaGateActive && email.trim().toLowerCase() !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+        const check = await validateBetaInviteCode(inviteCode || '');
+        if (!check.valid || !check.invite) {
+          throw new Error(check.reason || 'A valid Beta Invite Code is required to register during the controlled beta.');
+        }
+        validatedInvite = check.invite;
+        pendingBetaBootstrapRef.current = {
+          accountType: 'beta_tester',
+          cohortTag: validatedInvite.cohortTag || courseConfig.betaCohortTag || 'beta-cohort-1',
+        };
+      }
+
+      try {
+        await registerWithEmail(fullName, email, password);
+        if (validatedInvite) {
+          await updateDoc(doc(db, 'betaInvites', validatedInvite.code), {
+            usedCount: increment(1),
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
+        }
+        setAuthModalOpen(false);
+        notify(
+          'Account created',
+          validatedInvite
+            ? `Welcome to the ${validatedInvite.cohortTag} Beta! Check your inbox to verify your email.`
+            : 'Welcome to Code Quest! Check your inbox to verify your email.',
+          'success'
+        );
+      } catch (err) {
+        pendingBetaBootstrapRef.current = null;
+        throw err;
+      }
     },
-    [notify]
+    [courseConfig.betaMode, courseConfig.betaCohortTag, validateBetaInviteCode, notify]
+  );
+
+  const submitBetaFeedback = useCallback(
+    async (payload: {
+      category: BetaFeedbackRecord['category'];
+      severity: BetaFeedbackRecord['severity'];
+      summary: string;
+      details: string;
+      pageView: string;
+    }): Promise<boolean> => {
+      if (!firebaseUser) {
+        notify('Sign in required', 'Sign in first so we can link your beta report to your session.', 'info');
+        setAuthModalOpen(true);
+        return false;
+      }
+      try {
+        await addDoc(collection(db, 'betaFeedback'), {
+          userId: firebaseUser.uid,
+          authorName: (account?.fullName || firebaseUser.displayName || 'Beta Tester').slice(0, 120),
+          cohortTag: (account?.cohortTag || courseConfig.betaCohortTag || 'beta-cohort-1').slice(0, 64),
+          category: payload.category,
+          severity: payload.severity,
+          pageView: payload.pageView.slice(0, 60),
+          summary: payload.summary.trim().slice(0, 180),
+          details: payload.details.trim().slice(0, 3000),
+          status: 'open',
+          adminNote: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        notify('Feedback Submitted', 'Thank you! Your beta report was logged for the engineering team.', 'success');
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, 'betaFeedback');
+        return false;
+      }
+    },
+    [firebaseUser, account, courseConfig.betaCohortTag, notify]
   );
 
   const sendPasswordReset = useCallback(
@@ -1063,6 +1376,115 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     [firebaseUser, account, myOwnLeaderboard, persistStudentCoreCache, loadLeaderboard, notify]
   );
+
+  const exportPersonalData = useCallback(() => {
+    if (!firebaseUser) return;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      retentionPolicy: 'Personal profile and code drafts can be permanently removed at any time via Account Deletion.',
+      account: account
+        ? {
+            uid: account.uid,
+            fullName: account.fullName,
+            email: account.email,
+            role: account.role,
+            dailyGoalXp: account.dailyGoalXp,
+          }
+        : null,
+      leaderboard: myOwnLeaderboard,
+      progressByDay: progressMap,
+      projectProgress: projectProgressMap,
+      achievements,
+      xpTransactions,
+      quizAttempts,
+      codingSubmissions,
+      dailyActivities,
+      finalProject,
+      certificate,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `code-quest-data-${firebaseUser.uid.slice(0, 8)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    notify('Data Export Ready', 'Your personal Code Quest learning archive has been downloaded.', 'success');
+  }, [
+    firebaseUser,
+    account,
+    myOwnLeaderboard,
+    progressMap,
+    projectProgressMap,
+    achievements,
+    xpTransactions,
+    quizAttempts,
+    codingSubmissions,
+    dailyActivities,
+    finalProject,
+    certificate,
+    notify,
+  ]);
+
+  const deleteStudentAccount = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return { ok: false, message: 'Sign in first to delete your account.' };
+    }
+    if ((firebaseUser.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+      const msg = 'The primary administrator account cannot be self-deleted from the student panel.';
+      notify('Protected Account', msg, 'error');
+      return { ok: false, message: msg };
+    }
+
+    // Check recent sign-in BEFORE deleting Firestore profile docs so we never leave a half-deleted account
+    const lastSignInMs = firebaseUser.metadata?.lastSignInTime
+      ? Date.parse(firebaseUser.metadata.lastSignInTime)
+      : NaN;
+    if (Number.isFinite(lastSignInMs) && Date.now() - lastSignInMs > 4 * 60 * 1000) {
+      const guidance =
+        'For your security, please sign out and sign right back in, then confirm account deletion within 4 minutes so your profile and login credentials are removed together.';
+      notify('Recent Sign-In Required', guidance, 'error');
+      return { ok: false, message: guidance };
+    }
+
+    const uid = firebaseUser.uid;
+    try {
+      // Remove owned code drafts first
+      const draftsSnap = await getDocsOfflineAware(
+        query(collection(db, 'codeDrafts'), where('userId', '==', uid), limit(100))
+      ).catch(() => null);
+      if (draftsSnap) {
+        await Promise.allSettled(draftsSnap.docs.map((d) => deleteDoc(doc(db, 'codeDrafts', d.id))));
+      }
+
+      // Remove PII profile & public leaderboard entry (requires Firestore owner-delete rule)
+      await Promise.allSettled([
+        deleteDoc(doc(db, 'leaderboard', uid)),
+        deleteDoc(doc(db, 'users', uid)),
+      ]);
+
+      // Delete Firebase Authentication user record
+      await deleteCurrentAuthUser();
+
+      // Purge local browser caches
+      clearUserLocalCache(uid);
+      setActiveView('home');
+      notify('Account Deleted', 'Your profile, leaderboard entry, drafts, and sign-in credentials have been removed.', 'info');
+      return { ok: true, message: 'Account deleted successfully.' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('requires-recent-login')) {
+        const guidance =
+          'For your security, please sign out and sign back in, then confirm account deletion immediately.';
+        notify('Recent Sign-In Required', guidance, 'error');
+        return { ok: false, message: guidance };
+      }
+      notify('Deletion Failed', msg, 'error');
+      return { ok: false, message: msg };
+    }
+  }, [firebaseUser, notify]);
 
   const completeActivity = useCallback(
     async (
@@ -1167,19 +1589,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const awardBonusXp = useCallback(
-    async (sourceKey: string, reason: string, xpAmount: number): Promise<number> => {
+    async (
+      sourceKey: string,
+      reason: string,
+      xpAmount: number,
+      options?: { enforceSingleClaim?: boolean; countAsDailyActivity?: boolean }
+    ): Promise<number> => {
       if (!firebaseUser) {
         notify('Sign in to claim XP', 'Sign in to save Practice Arena, Project Lab, and Mastery XP.', 'info');
         setAuthModalOpen(true);
         return 0;
       }
+      const allowReplay = options?.enforceSingleClaim ? false : courseConfig.allowReplayXp;
+      const countAsDailyActivity = options?.countAsDailyActivity ?? true;
       const res = await awardStandaloneXp({
         uid: firebaseUser.uid,
         sourceKey,
         reason,
         xpAmount,
         dailyActivities,
-        allowReplay: courseConfig.allowReplayXp,
+        allowReplay,
+        countAsDailyActivity,
       });
       if (res.xpAwarded > 0) {
         confetti({ particleCount: 50, spread: 58, origin: { y: 0.7 }, colors: ['#D4A84B', '#5FFFA8'] });
@@ -1195,7 +1625,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         const cleanKey = sourceKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
         const optimisticTx: XpTransaction = {
-          id: courseConfig.allowReplayXp
+          id: allowReplay
             ? `${firebaseUser.uid}_${cleanKey}_${Date.now()}`
             : `${firebaseUser.uid}_${cleanKey}`,
           userId: firebaseUser.uid,
@@ -1206,7 +1636,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
         const nextXpTransactions = [
           optimisticTx,
-          ...xpTransactions.filter((t) => courseConfig.allowReplayXp || t.sourceKey !== cleanKey),
+          ...xpTransactions.filter((t) => allowReplay || t.sourceKey !== cleanKey),
         ];
         setXpTransactions(nextXpTransactions);
 
@@ -1227,7 +1657,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         removeLocalCache(CACHE_KEYS.leaderboard());
       } else {
-        notify('Tests Passed!', 'You already claimed XP for this challenge.', 'success');
+        notify(
+          options?.enforceSingleClaim ? 'Already Claimed' : 'Tests Passed!',
+          options?.enforceSingleClaim
+            ? 'You have already claimed this bonus XP reward.'
+            : 'You already claimed XP for this challenge.',
+          'success'
+        );
       }
       return res.xpAwarded;
     },
@@ -1250,13 +1686,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (dayNumber: number, score: number, totalQuestions: number, passed: boolean) => {
       if (!firebaseUser) return;
       await saveQuizAttemptRecord({ uid: firebaseUser.uid, dayNumber, score, totalQuestions, passed });
-      if (historyLoadedUidRef.current === firebaseUser.uid) {
-        void loadUserActivityHistory(firebaseUser.uid, true);
-      } else {
-        removeLocalCache(CACHE_KEYS.studentHistory(firebaseUser.uid));
-      }
+      const optimisticAttempt: QuizAttempt = {
+        id: `local_quiz_${dayNumber}_${Date.now()}`,
+        userId: firebaseUser.uid,
+        dayNumber,
+        score,
+        totalQuestions,
+        passed,
+        createdAt: new Date().toISOString(),
+      };
+      setQuizAttempts((prev) => {
+        const next = [optimisticAttempt, ...prev].slice(0, 50);
+        const cachedHistory = readLocalCache<{
+          achievements: UserAchievement[];
+          xpTransactions: XpTransaction[];
+          quizAttempts: QuizAttempt[];
+          codingSubmissions: CodingSubmission[];
+          dailyActivities: DailyActivity[];
+        }>(CACHE_KEYS.studentHistory(firebaseUser.uid));
+        if (cachedHistory) {
+          writeLocalCache(
+            CACHE_KEYS.studentHistory(firebaseUser.uid),
+            { ...cachedHistory.data, quizAttempts: next },
+            CACHE_TTLS.STUDENT_HISTORY_MS
+          );
+        }
+        return next;
+      });
     },
-    [firebaseUser, loadUserActivityHistory]
+    [firebaseUser]
   );
 
   const logCodingSubmission = useCallback(
@@ -1276,13 +1734,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         executionStatus: status,
         output,
       });
-      if (historyLoadedUidRef.current === firebaseUser.uid) {
-        void loadUserActivityHistory(firebaseUser.uid, true);
-      } else {
-        removeLocalCache(CACHE_KEYS.studentHistory(firebaseUser.uid));
-      }
+      const optimisticSubmission: CodingSubmission = {
+        id: `local_sub_${dayNumber}_${Date.now()}`,
+        userId: firebaseUser.uid,
+        dayNumber,
+        exerciseTitle,
+        submittedCode: code,
+        executionStatus: status,
+        output,
+        createdAt: new Date().toISOString(),
+      };
+      setCodingSubmissions((prev) => {
+        const next = [optimisticSubmission, ...prev].slice(0, 50);
+        const cachedHistory = readLocalCache<{
+          achievements: UserAchievement[];
+          xpTransactions: XpTransaction[];
+          quizAttempts: QuizAttempt[];
+          codingSubmissions: CodingSubmission[];
+          dailyActivities: DailyActivity[];
+        }>(CACHE_KEYS.studentHistory(firebaseUser.uid));
+        if (cachedHistory) {
+          writeLocalCache(
+            CACHE_KEYS.studentHistory(firebaseUser.uid),
+            { ...cachedHistory.data, codingSubmissions: next },
+            CACHE_TTLS.STUDENT_HISTORY_MS
+          );
+        }
+        return next;
+      });
     },
-    [firebaseUser, loadUserActivityHistory]
+    [firebaseUser]
   );
 
   const toggleBookmark = useCallback(
@@ -1906,6 +2387,125 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [isAdmin, writeStaffAudit, notify]
   );
 
+  const updateUserAccountType = useCallback(
+    async (uid: string, accountType: AccountType, cohortTag?: string) => {
+      if (!isAdmin) return;
+      const cleanTag = (cohortTag || (accountType === 'production' ? '' : courseConfig.betaCohortTag || 'beta-cohort-1')).slice(
+        0,
+        64
+      );
+      try {
+        await updateDoc(doc(db, 'users', uid), {
+          accountType,
+          cohortTag: cleanTag,
+          updatedAt: serverTimestamp(),
+        });
+        await updateDoc(doc(db, 'leaderboard', uid), {
+          accountType,
+          cohortTag: cleanTag,
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+        await writeStaffAudit(
+          'user.account_type_updated',
+          'user',
+          uid,
+          `Tagged user ${uid} as ${accountType}${cleanTag ? ` (${cleanTag})` : ''}.`
+        );
+        notify('Account Tag Updated', `User tagged as ${accountType.replace('_', ' ')}.`, 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+      }
+    },
+    [isAdmin, courseConfig.betaCohortTag, writeStaffAudit, notify]
+  );
+
+  const createBetaInvite = useCallback(
+    async (params: { code: string; cohortTag: string; maxUses: number; note?: string }) => {
+      if (!isAdmin || !firebaseUser) return;
+      const code = params.code.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 32);
+      if (code.length < 4) {
+        notify('Invalid Code', 'Invite codes must be 4–32 alphanumeric characters.', 'error');
+        return;
+      }
+      const maxUses = Math.max(1, Math.min(500, Math.round(params.maxUses || 10)));
+      const cohortTag = (params.cohortTag.trim() || courseConfig.betaCohortTag || 'beta-cohort-1').slice(0, 64);
+      try {
+        await setDoc(doc(db, 'betaInvites', code), {
+          code,
+          cohortTag,
+          maxUses,
+          usedCount: 0,
+          active: true,
+          note: (params.note || '').trim().slice(0, 200),
+          createdByUid: firebaseUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await writeStaffAudit(
+          'beta_invite.created',
+          'betaInvite',
+          code,
+          `Created invite code ${code} (${maxUses} seats, cohort=${cohortTag}).`
+        );
+        notify('Beta Invite Created', `Code ${code} is active for up to ${maxUses} beta testers.`, 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `betaInvites/${code}`);
+      }
+    },
+    [isAdmin, firebaseUser, account, courseConfig.betaCohortTag, writeStaffAudit, notify]
+  );
+
+  const toggleBetaInvite = useCallback(
+    async (code: string, active: boolean) => {
+      if (!isAdmin) return;
+      try {
+        await updateDoc(doc(db, 'betaInvites', code), { active, updatedAt: serverTimestamp() });
+        await writeStaffAudit('beta_invite.toggled', 'betaInvite', code, `Set invite ${code} active=${String(active)}.`);
+        notify('Invite Updated', `${code} is now ${active ? 'active' : 'paused'}.`, 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `betaInvites/${code}`);
+      }
+    },
+    [isAdmin, writeStaffAudit, notify]
+  );
+
+  const deleteBetaInvite = useCallback(
+    async (code: string) => {
+      if (!isAdmin) return;
+      try {
+        await deleteDoc(doc(db, 'betaInvites', code));
+        await writeStaffAudit('beta_invite.deleted', 'betaInvite', code, `Deleted beta invite code ${code}.`);
+        notify('Invite Deleted', `${code} removed.`, 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `betaInvites/${code}`);
+      }
+    },
+    [isAdmin, writeStaffAudit, notify]
+  );
+
+  const triageBetaFeedback = useCallback(
+    async (reportId: string, status: BetaFeedbackRecord['status'], adminNote?: string) => {
+      if (!isAdmin || !reportId) return;
+      try {
+        await updateDoc(doc(db, 'betaFeedback', reportId), {
+          status,
+          adminNote: (adminNote || '').trim().slice(0, 1000),
+          updatedAt: serverTimestamp(),
+        });
+        await writeStaffAudit(
+          'beta_feedback.triaged',
+          'betaFeedback',
+          reportId,
+          `Updated beta feedback ${reportId} status to ${status}.`
+        );
+        notify('Feedback Updated', `Report marked as ${status}.`, 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `betaFeedback/${reportId}`);
+      }
+    },
+    [isAdmin, writeStaffAudit, notify]
+  );
+
   const exportDatabaseBackup = useCallback(
     async (label: string): Promise<BackupArchivePayload | null> => {
       if (!isAdmin || !firebaseUser) return null;
@@ -1914,23 +2514,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         actorEmail: firebaseUser.email || account?.email || 'admin@codequest.local',
         label,
       });
-      notify('Backup Created', `Snapshot "${archive.label}" signed with SHA-256 checksum.`, 'success');
+      notify(
+        archive.completeness?.isComplete ? 'Complete Backup Created' : 'Partial Backup Created',
+        archive.completeness?.isComplete
+          ? `All ${archive.completeness.succeededCollections.length} collections (including student progress & certificates) signed with SHA-256.`
+          : `Backed up ${archive.completeness?.succeededCollections.length || 0} collections; ${archive.completeness?.failedCollections.length || 0} could not be read.`,
+        archive.completeness?.isComplete ? 'success' : 'error'
+      );
       return archive;
     },
     [isAdmin, firebaseUser, account, notify]
   );
 
   const recoverDatabaseBackup = useCallback(
-    async (archive: BackupArchivePayload) => {
+    async (
+      archive: BackupArchivePayload,
+      options?: { scope?: BackupRecoveryScope; preserveExistingStudentData?: boolean }
+    ) => {
       if (!isAdmin || !firebaseUser) return null;
       const res = await restoreDatabaseFromArchive({
         archive,
         actorUid: firebaseUser.uid,
         actorEmail: firebaseUser.email || account?.email || 'admin@codequest.local',
+        scope: options?.scope ?? 'curriculum_only',
+        preserveExistingStudentData: options?.preserveExistingStudentData ?? true,
       });
       notify(
         'Recovery Completed',
-        `Restored ${res.restoredCount} documents from "${archive.label}".`,
+        `Restored ${res.restoredCount} documents (${res.skippedExistingCount} existing student/certificate records preserved).`,
         'gold'
       );
       return res;
@@ -1959,9 +2570,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     signInGoogleDirect,
     signInEmailPassword,
     registerEmailPassword,
+    validateBetaInviteCode,
     sendPasswordReset,
     signOut,
     updateProfileSettings,
+    exportPersonalData,
+    deleteStudentAccount,
+    betaFeedbackOpen,
+    openBetaFeedback,
+    closeBetaFeedback,
+    submitBetaFeedback,
     courseConfig,
     curriculum,
     lessonOverrides,
@@ -2011,6 +2629,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     adminPublicCertificates,
     auditLogs,
     backupSnapshots,
+    betaInvites,
+    betaFeedback,
     updateCourseSettings,
     saveLessonOverride,
     resetLessonOverride,
@@ -2023,6 +2643,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     publishAnnouncement,
     deleteAnnouncement,
     updateUserRole,
+    updateUserAccountType,
+    createBetaInvite,
+    toggleBetaInvite,
+    deleteBetaInvite,
+    triageBetaFeedback,
     reviewFinalProject,
     reviewLabProject,
     updatePublicCertificateStatus,

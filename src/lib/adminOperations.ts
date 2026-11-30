@@ -2,28 +2,47 @@ import {
   addDoc,
   collection,
   doc,
+  getDoc,
   getDocs,
   serverTimestamp,
   setDoc,
+  Timestamp,
 } from 'firebase/firestore';
-import type { BackupArchivePayload } from '../types';
+import type { BackupArchivePayload, BackupCompletenessReport } from '../types';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
-const BACKUP_COLLECTIONS = [
+/**
+ * Complete operational collection list covering curriculum, student profiles,
+ * progress, immutable XP ledgers, certificates, submissions, community, and beta state.
+ */
+export const BACKUP_COLLECTIONS = [
   'courses',
   'lessons',
   'customQuizzes',
   'customExercises',
   'projects',
   'announcements',
+  'users',
   'leaderboard',
+  'userProgress',
+  'xpTransactions',
+  'dailyActivity',
+  'userAchievements',
+  'certificates',
   'publicCertificates',
   'finalProjects',
   'projectProgress',
-  'users',
+  'quizAttempts',
+  'codingSubmissions',
+  'codeDrafts',
+  'discussions',
+  'discussionReplies',
+  'admins',
+  'betaInvites',
+  'betaFeedback',
 ] as const;
 
-const RESTORABLE_COLLECTIONS = [
+export const CURRICULUM_RESTORABLE_COLLECTIONS = [
   'courses',
   'lessons',
   'customQuizzes',
@@ -31,6 +50,35 @@ const RESTORABLE_COLLECTIONS = [
   'projects',
   'announcements',
 ] as const;
+
+export const FULL_RECOVERY_STUDENT_COLLECTIONS = [
+  'users',
+  'leaderboard',
+  'userProgress',
+  'xpTransactions',
+  'dailyActivity',
+  'userAchievements',
+  'certificates',
+  'publicCertificates',
+  'finalProjects',
+  'projectProgress',
+  'quizAttempts',
+  'codingSubmissions',
+  'betaInvites',
+] as const;
+
+export const REQUIRED_STUDENT_COLLECTIONS = [
+  'users',
+  'leaderboard',
+  'userProgress',
+  'xpTransactions',
+  'dailyActivity',
+  'userAchievements',
+] as const;
+
+export const REQUIRED_CERTIFICATE_COLLECTIONS = ['certificates', 'publicCertificates'] as const;
+
+export type BackupRecoveryScope = 'curriculum_only' | 'full_disaster_recovery';
 
 export async function computeSha256Hex(input: string): Promise<string> {
   const bytes = new TextEncoder().encode(input);
@@ -40,7 +88,7 @@ export async function computeSha256Hex(input: string): Promise<string> {
     .join('');
 }
 
-function serializeFirestoreValue(val: unknown): unknown {
+export function serializeFirestoreValue(val: unknown): unknown {
   if (val === null || val === undefined) return val;
   if (typeof val === 'object' && val !== null) {
     const maybeTs = val as { toDate?: () => Date };
@@ -57,6 +105,59 @@ function serializeFirestoreValue(val: unknown): unknown {
     return out;
   }
   return val;
+}
+
+export function deserializeFirestoreValue(val: unknown): unknown {
+  if (val === null || val === undefined) return val;
+  if (typeof val === 'object' && val !== null) {
+    if (Array.isArray(val)) {
+      return val.map(deserializeFirestoreValue);
+    }
+    const obj = val as Record<string, unknown>;
+    if (
+      Object.keys(obj).length === 1 &&
+      typeof obj.__firestoreTimestampIso === 'string'
+    ) {
+      const parsedMs = Date.parse(obj.__firestoreTimestampIso);
+      if (Number.isFinite(parsedMs)) {
+        return Timestamp.fromDate(new Date(parsedMs));
+      }
+      return serverTimestamp();
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      out[k] = deserializeFirestoreValue(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+export function evaluateBackupCompleteness(
+  collections: Record<string, unknown>,
+  failedCollections: string[] = []
+): BackupCompletenessReport {
+  const expectedCollections = [...BACKUP_COLLECTIONS];
+  const failedSet = new Set(failedCollections);
+  const succeededCollections = expectedCollections.filter(
+    (col) => !failedSet.has(col) && Array.isArray(collections[col])
+  );
+  const missingOrFailed = expectedCollections.filter((col) => !succeededCollections.includes(col));
+  const studentDataIncluded = REQUIRED_STUDENT_COLLECTIONS.every((col) =>
+    succeededCollections.includes(col)
+  );
+  const certificatesIncluded = REQUIRED_CERTIFICATE_COLLECTIONS.every((col) =>
+    succeededCollections.includes(col)
+  );
+
+  return {
+    expectedCollections,
+    succeededCollections,
+    failedCollections: missingOrFailed,
+    studentDataIncluded,
+    certificatesIncluded,
+    isComplete: missingOrFailed.length === 0,
+  };
 }
 
 export async function recordAuditLog(params: {
@@ -91,6 +192,7 @@ export async function createFullDatabaseBackup(params: {
 }): Promise<BackupArchivePayload> {
   const collectionsData: Record<string, { id: string; data: Record<string, unknown> }[]> = {};
   const collectionCounts: Record<string, number> = {};
+  const failedCollections: string[] = [];
   let totalDocuments = 0;
 
   for (const colName of BACKUP_COLLECTIONS) {
@@ -103,23 +205,27 @@ export async function createFullDatabaseBackup(params: {
       collectionsData[colName] = docs;
       collectionCounts[colName] = docs.length;
       totalDocuments += docs.length;
-    } catch {
+    } catch (err) {
+      console.warn(`Backup read failed for collection "${colName}":`, err);
+      failedCollections.push(colName);
       collectionsData[colName] = [];
       collectionCounts[colName] = 0;
     }
   }
 
+  const completeness = evaluateBackupCompleteness(collectionsData, failedCollections);
   const canonicalCollectionsJson = JSON.stringify(collectionsData);
   const checksum = await computeSha256Hex(canonicalCollectionsJson);
   const cleanLabel = (params.label.trim() || `Manual Backup ${new Date().toISOString().slice(0, 10)}`).slice(0, 160);
 
   const archive: BackupArchivePayload = {
-    schemaVersion: 'code-quest-backup-v1',
+    schemaVersion: 'code-quest-backup-v2',
     exportedAt: new Date().toISOString(),
     exportedBy: params.actorEmail,
     label: cleanLabel,
     checksum,
     collectionCounts,
+    completeness,
     collections: collectionsData,
   };
 
@@ -145,7 +251,7 @@ export async function createFullDatabaseBackup(params: {
     action: 'backup.exported',
     targetType: 'database',
     targetId: checksum.slice(0, 16),
-    summary: `Exported backup "${cleanLabel}" (${totalDocuments} documents across ${BACKUP_COLLECTIONS.length} collections).`,
+    summary: `Exported ${completeness.isComplete ? 'complete' : 'partial'} v2 backup "${cleanLabel}" (${totalDocuments} docs across ${completeness.succeededCollections.length}/${BACKUP_COLLECTIONS.length} collections).`,
   });
 
   return archive;
@@ -156,17 +262,41 @@ export async function validateBackupArchive(rawJson: string): Promise<{
   error?: string;
   archive?: BackupArchivePayload;
   restorableDocCount: number;
+  studentDocCount: number;
+  certificateDocCount: number;
+  completeness?: BackupCompletenessReport;
 }> {
   try {
     const parsed = JSON.parse(rawJson) as Partial<BackupArchivePayload>;
-    if (parsed.schemaVersion !== 'code-quest-backup-v1') {
-      return { valid: false, error: 'Unsupported backup schema version.', restorableDocCount: 0 };
+    if (
+      parsed.schemaVersion !== 'code-quest-backup-v1' &&
+      parsed.schemaVersion !== 'code-quest-backup-v2'
+    ) {
+      return {
+        valid: false,
+        error: 'Unsupported backup schema version.',
+        restorableDocCount: 0,
+        studentDocCount: 0,
+        certificateDocCount: 0,
+      };
     }
     if (!parsed.collections || typeof parsed.collections !== 'object') {
-      return { valid: false, error: 'Backup file is missing collections payload.', restorableDocCount: 0 };
+      return {
+        valid: false,
+        error: 'Backup file is missing collections payload.',
+        restorableDocCount: 0,
+        studentDocCount: 0,
+        certificateDocCount: 0,
+      };
     }
     if (typeof parsed.checksum !== 'string' || parsed.checksum.length < 16) {
-      return { valid: false, error: 'Backup file is missing SHA-256 integrity checksum.', restorableDocCount: 0 };
+      return {
+        valid: false,
+        error: 'Backup file is missing SHA-256 integrity checksum.',
+        restorableDocCount: 0,
+        studentDocCount: 0,
+        certificateDocCount: 0,
+      };
     }
 
     const recomputed = await computeSha256Hex(JSON.stringify(parsed.collections));
@@ -175,22 +305,50 @@ export async function validateBackupArchive(rawJson: string): Promise<{
         valid: false,
         error: 'Checksum mismatch: backup file appears corrupted or modified after export.',
         restorableDocCount: 0,
+        studentDocCount: 0,
+        certificateDocCount: 0,
       };
     }
 
     let restorableDocCount = 0;
-    for (const colName of RESTORABLE_COLLECTIONS) {
+    for (const colName of CURRICULUM_RESTORABLE_COLLECTIONS) {
       const list = parsed.collections[colName];
       if (Array.isArray(list)) restorableDocCount += list.length;
     }
+
+    let studentDocCount = 0;
+    for (const colName of REQUIRED_STUDENT_COLLECTIONS) {
+      const list = parsed.collections[colName];
+      if (Array.isArray(list)) studentDocCount += list.length;
+    }
+
+    let certificateDocCount = 0;
+    for (const colName of REQUIRED_CERTIFICATE_COLLECTIONS) {
+      const list = parsed.collections[colName];
+      if (Array.isArray(list)) certificateDocCount += list.length;
+    }
+
+    const completeness = evaluateBackupCompleteness(
+      parsed.collections,
+      parsed.completeness?.failedCollections || []
+    );
 
     return {
       valid: true,
       archive: parsed as BackupArchivePayload,
       restorableDocCount,
+      studentDocCount,
+      certificateDocCount,
+      completeness,
     };
   } catch {
-    return { valid: false, error: 'Invalid JSON backup archive.', restorableDocCount: 0 };
+    return {
+      valid: false,
+      error: 'Invalid JSON backup archive.',
+      restorableDocCount: 0,
+      studentDocCount: 0,
+      certificateDocCount: 0,
+    };
   }
 }
 
@@ -198,16 +356,34 @@ export async function restoreDatabaseFromArchive(params: {
   archive: BackupArchivePayload;
   actorUid: string;
   actorEmail: string;
-}): Promise<{ restoredCount: number; restoredByCollection: Record<string, number> }> {
+  scope?: BackupRecoveryScope;
+  preserveExistingStudentData?: boolean;
+}): Promise<{
+  restoredCount: number;
+  skippedExistingCount: number;
+  restoredByCollection: Record<string, number>;
+}> {
+  const scope: BackupRecoveryScope = params.scope ?? 'curriculum_only';
+  const preserveExisting = params.preserveExistingStudentData ?? true;
+  const targetCollections: readonly string[] =
+    scope === 'full_disaster_recovery'
+      ? [...CURRICULUM_RESTORABLE_COLLECTIONS, ...FULL_RECOVERY_STUDENT_COLLECTIONS]
+      : CURRICULUM_RESTORABLE_COLLECTIONS;
+
   const restoredByCollection: Record<string, number> = {};
   let restoredCount = 0;
+  let skippedExistingCount = 0;
 
-  for (const colName of RESTORABLE_COLLECTIONS) {
+  for (const colName of targetCollections) {
     const docs = params.archive.collections[colName];
     if (!Array.isArray(docs)) {
       restoredByCollection[colName] = 0;
       continue;
     }
+
+    const isStudentOrCertCollection = (
+      FULL_RECOVERY_STUDENT_COLLECTIONS as readonly string[]
+    ).includes(colName);
 
     let count = 0;
     for (const entry of docs) {
@@ -215,15 +391,43 @@ export async function restoreDatabaseFromArchive(params: {
       const safeId = String(entry.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
       if (!safeId) continue;
 
-      const payload: Record<string, unknown> = { ...entry.data };
-      if (colName === 'announcements') {
+      const docRef = doc(db, colName, safeId);
+      if (preserveExisting && isStudentOrCertCollection) {
+        try {
+          const current = await getDoc(docRef);
+          if (current.exists()) {
+            skippedExistingCount += 1;
+            continue;
+          }
+        } catch {
+          // proceed to attempt write
+        }
+      }
+
+      const hydrated = deserializeFirestoreValue(entry.data) as Record<string, unknown>;
+      const payload: Record<string, unknown> = { ...hydrated };
+
+      // Stamp required server-time fields per firestore.rules create/update checks
+      if (
+        colName === 'announcements' ||
+        colName === 'xpTransactions' ||
+        colName === 'quizAttempts' ||
+        colName === 'codingSubmissions'
+      ) {
         payload.createdAt = serverTimestamp();
+      } else if (colName === 'userAchievements') {
+        payload.unlockedAt = serverTimestamp();
+      } else if (colName === 'certificates' || colName === 'publicCertificates') {
+        payload.issuedAt = serverTimestamp();
+      } else if (colName === 'users' || colName === 'betaInvites') {
+        payload.createdAt = serverTimestamp();
+        payload.updatedAt = serverTimestamp();
       } else {
         payload.updatedAt = serverTimestamp();
       }
 
       try {
-        await setDoc(doc(db, colName, safeId), payload);
+        await setDoc(docRef, payload);
         count += 1;
         restoredCount += 1;
       } catch (err) {
@@ -233,7 +437,7 @@ export async function restoreDatabaseFromArchive(params: {
     restoredByCollection[colName] = count;
   }
 
-  const recoveryLabel = `Recovery from "${params.archive.label}"`.slice(0, 160);
+  const recoveryLabel = `Recovery (${scope}) from "${params.archive.label}"`.slice(0, 160);
   await addDoc(collection(db, 'backupSnapshots'), {
     createdByUid: params.actorUid,
     createdByEmail: params.actorEmail.slice(0, 200),
@@ -252,8 +456,8 @@ export async function restoreDatabaseFromArchive(params: {
     action: 'backup.recovered',
     targetType: 'database',
     targetId: params.archive.checksum.slice(0, 16),
-    summary: `Recovered ${restoredCount} configuration/curriculum documents from backup "${params.archive.label}".`,
+    summary: `Recovered ${restoredCount} documents (${skippedExistingCount} existing preserved) via ${scope} from "${params.archive.label}".`,
   });
 
-  return { restoredCount, restoredByCollection };
+  return { restoredCount, skippedExistingCount, restoredByCollection };
 }

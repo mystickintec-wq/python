@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
   getAuth,
   GoogleAuthProvider,
   sendEmailVerification,
@@ -276,6 +277,13 @@ export async function resendVerificationEmail() {
 
 export async function logoutUser() {
   return signOut(auth);
+}
+
+export async function deleteCurrentAuthUser() {
+  if (!auth.currentUser) {
+    throw new Error('No authenticated user session found.');
+  }
+  return deleteUser(auth.currentUser);
 }
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'mystickintec@gmail.com';

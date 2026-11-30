@@ -23,6 +23,9 @@ export type AppView =
   | 'verify'
   | 'admin';
 
+export type AccountType = 'production' | 'beta_tester' | 'test';
+export type BetaAccessMode = 'invite_only' | 'open';
+
 export interface UserAccount {
   uid: string;
   fullName: string;
@@ -30,6 +33,8 @@ export interface UserAccount {
   avatarUrl: string;
   role: UserRole;
   dailyGoalXp: number;
+  accountType?: AccountType;
+  cohortTag?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -47,6 +52,9 @@ export interface LeaderboardProfile {
   currentStreak: number;
   longestStreak: number;
   completedDaysCount: number;
+  lastTxId?: string;
+  accountType?: AccountType;
+  cohortTag?: string;
   updatedAt?: unknown;
 }
 
@@ -56,6 +64,9 @@ export interface CourseConfig {
   sourceRepository: string;
   unlockMode: UnlockMode;
   allowReplayXp: boolean;
+  betaMode?: BetaAccessMode;
+  betaCohortTag?: string;
+  betaInstructions?: string;
   updatedAt?: unknown;
 }
 
@@ -229,6 +240,8 @@ export interface XpTransaction {
   amount: number;
   reason: string;
   sourceKey: string;
+  verificationHash?: string;
+  verifiedByServer?: boolean;
   createdAt?: unknown;
 }
 
@@ -470,14 +483,56 @@ export interface BackupSnapshotRecord {
   createdAt?: unknown;
 }
 
+export interface BackupCompletenessReport {
+  expectedCollections: string[];
+  succeededCollections: string[];
+  failedCollections: string[];
+  studentDataIncluded: boolean;
+  certificatesIncluded: boolean;
+  isComplete: boolean;
+}
+
 export interface BackupArchivePayload {
-  schemaVersion: 'code-quest-backup-v1';
+  schemaVersion: 'code-quest-backup-v1' | 'code-quest-backup-v2';
   exportedAt: string;
   exportedBy: string;
   label: string;
   checksum: string;
   collectionCounts: Record<string, number>;
+  completeness?: BackupCompletenessReport;
   collections: Record<string, { id: string; data: Record<string, unknown> }[]>;
+}
+
+export interface BetaInviteRecord {
+  code: string;
+  cohortTag: string;
+  maxUses: number;
+  usedCount: number;
+  active: boolean;
+  note?: string;
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type BetaFeedbackCategory = 'bug' | 'feedback' | 'content' | 'ux';
+export type BetaFeedbackSeverity = 'low' | 'medium' | 'high';
+export type BetaFeedbackStatus = 'open' | 'in_review' | 'resolved';
+
+export interface BetaFeedbackRecord {
+  id?: string;
+  userId: string;
+  authorName: string;
+  cohortTag?: string;
+  category: BetaFeedbackCategory;
+  severity: BetaFeedbackSeverity;
+  pageView: string;
+  summary: string;
+  details: string;
+  status: BetaFeedbackStatus;
+  adminNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface ZeroCourseLesson {

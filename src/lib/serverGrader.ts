@@ -19,6 +19,8 @@ export interface ServerGradeRequest {
   code: string;
   stdinLines?: string[];
   uid?: string;
+  /** Server-internal only (never populate from untrusted client HTTP bodies). */
+  customTestCases?: UnitTestCase[];
 }
 
 export interface ServerGradeResponse {
@@ -289,6 +291,156 @@ export function verifyCertificateSeal(payload: {
   return false;
 }
 
+// ── Server-Signed XP Receipt Anti-Cheat Primitives ───────────────────────────
+
+export const CANONICAL_XP_SOURCE_KEY_REGEX =
+  /^(day_([1-9]|[12][0-9]|30)_(lesson|challenge|quiz|tier1|tier2|tier3)|ach_[a-zA-Z0-9_-]+|streak_bonus_[a-zA-Z0-9_-]+|daily_sprint_[0-9]{4}-[0-9]{2}-[0-9]{2}|weekly_(consistency|builder)_[0-9]{4}-W[0-9]{2}|smart_exam_[a-zA-Z0-9_-]+|zero_(ex|quiz)_[a-zA-Z0-9_-]+|bmap_(ex|quiz)_[0-9]+|mastery_[a-zA-Z0-9_-]+|practice(_quiz)?_[a-zA-Z0-9_-]+|project_[a-zA-Z0-9_-]+)$/;
+
+export function isValidCanonicalXpSourceKey(sourceKey: string): boolean {
+  return (
+    typeof sourceKey === 'string' &&
+    sourceKey.length >= 3 &&
+    sourceKey.length <= 120 &&
+    CANONICAL_XP_SOURCE_KEY_REGEX.test(sourceKey)
+  );
+}
+
+export function resolveAuthoritativeMaxXp(sourceKey: string): number {
+  if (/^day_\d+_lesson$/.test(sourceKey)) return 120;
+  if (/^day_\d+_(challenge|tier1|tier2|tier3)$/.test(sourceKey)) return 250;
+  if (/^day_\d+_quiz$/.test(sourceKey)) return 200;
+  if (sourceKey.startsWith('zero_ex_')) return 100;
+  if (sourceKey.startsWith('zero_quiz_')) return 60;
+  if (sourceKey.startsWith('bmap_ex_')) return 120;
+  if (sourceKey.startsWith('bmap_quiz_')) return 60;
+  if (sourceKey.startsWith('mastery_')) return 150;
+  if (sourceKey.startsWith('practice_quiz_')) return 200;
+  if (sourceKey.startsWith('practice_')) return 200;
+  if (sourceKey.startsWith('project_')) return 400;
+  if (sourceKey.startsWith('smart_exam_')) return 400;
+  if (sourceKey.startsWith('ach_')) return 500;
+  if (sourceKey.startsWith('streak_bonus_')) return 500;
+  if (sourceKey.startsWith('daily_sprint_')) return 60;
+  if (sourceKey.startsWith('weekly_')) return 180;
+  return 0;
+}
+
+function signXpReceiptWithSecret(
+  payload: { uid: string; sourceKey: string; amount: number },
+  secret: string
+): string {
+  const canonical = `${payload.uid.trim()}|${payload.sourceKey.trim()}|${Math.round(payload.amount)}`;
+  return crypto.createHmac('sha256', secret).update(canonical).digest('hex').slice(0, 32);
+}
+
+export function signXpReceipt(payload: { uid: string; sourceKey: string; amount: number }): string {
+  return signXpReceiptWithSecret(payload, getSigningSecret());
+}
+
+export function verifyXpReceipt(payload: {
+  uid: string;
+  sourceKey: string;
+  amount: number;
+  verificationHash: string;
+}): boolean {
+  if (!payload.verificationHash || payload.verificationHash.length < 16) return false;
+  if (!isValidCanonicalXpSourceKey(payload.sourceKey)) return false;
+  if (!Number.isFinite(payload.amount) || payload.amount <= 0 || payload.amount > 500) return false;
+
+  const candidate = Buffer.from(payload.verificationHash.trim().toLowerCase(), 'utf8');
+  for (const secret of getAllVerificationSecrets()) {
+    const expected = signXpReceiptWithSecret(payload, secret);
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    if (expectedBuf.length === candidate.length && crypto.timingSafeEqual(expectedBuf, candidate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface XpAuditTransactionInput {
+  id?: string;
+  userId?: string;
+  sourceKey?: string;
+  amount?: number;
+  verificationHash?: string;
+}
+
+export interface XpAuditAnomaly {
+  id: string;
+  userId: string;
+  sourceKey: string;
+  amount: number;
+  issues: string[];
+}
+
+export interface XpAuditSummary {
+  auditedCount: number;
+  verifiedCount: number;
+  unverifiedCount: number;
+  duplicateCount: number;
+  anomalyCount: number;
+  anomalies: XpAuditAnomaly[];
+}
+
+export function auditXpTransactions(transactions: XpAuditTransactionInput[]): XpAuditSummary {
+  const txs = Array.isArray(transactions) ? transactions.slice(0, 500) : [];
+  let verifiedCount = 0;
+  let unverifiedCount = 0;
+  let duplicateCount = 0;
+  const seenPairs = new Set<string>();
+  const anomalies: XpAuditAnomaly[] = [];
+
+  for (const tx of txs) {
+    const id = String(tx.id || '');
+    const uid = String(tx.userId || '');
+    const sourceKey = String(tx.sourceKey || '');
+    const amount = Number(tx.amount || 0);
+    const hash = String(tx.verificationHash || '');
+    const pairKey = `${uid}::${sourceKey}`;
+    const issues: string[] = [];
+
+    if (seenPairs.has(pairKey)) {
+      duplicateCount += 1;
+      issues.push('Duplicate sourceKey for user');
+    }
+    seenPairs.add(pairKey);
+
+    if (!isValidCanonicalXpSourceKey(sourceKey)) {
+      issues.push('Non-canonical sourceKey');
+    } else {
+      const maxCap = resolveAuthoritativeMaxXp(sourceKey);
+      if (!Number.isFinite(amount) || amount <= 0 || amount > maxCap) {
+        issues.push(`Amount ${amount} exceeds authoritative cap (${maxCap} XP)`);
+      }
+    }
+
+    if (hash) {
+      if (verifyXpReceipt({ uid, sourceKey, amount, verificationHash: hash })) {
+        verifiedCount += 1;
+      } else {
+        unverifiedCount += 1;
+        issues.push('Invalid HMAC receipt signature');
+      }
+    } else {
+      unverifiedCount += 1;
+    }
+
+    if (issues.length > 0) {
+      anomalies.push({ id, userId: uid, sourceKey, amount, issues });
+    }
+  }
+
+  return {
+    auditedCount: txs.length,
+    verifiedCount,
+    unverifiedCount,
+    duplicateCount,
+    anomalyCount: anomalies.length,
+    anomalies,
+  };
+}
+
 const MAX_CONCURRENT_GRADES = 6;
 const MAX_QUEUED_GRADES = 18;
 let activeGrades = 0;
@@ -493,11 +645,14 @@ export async function gradePythonServerSide(req: ServerGradeRequest): Promise<Se
     };
   }
 
-  const resolved = resolveAuthoritativeAssessment({
-    assessmentType: req.assessmentType,
-    targetId: req.targetId,
-    tier: req.tier,
-  });
+  const resolved =
+    Array.isArray(req.customTestCases) && req.customTestCases.length > 0
+      ? { label: `Smart Exam · ${req.targetId}`, testCases: req.customTestCases }
+      : resolveAuthoritativeAssessment({
+          assessmentType: req.assessmentType,
+          targetId: req.targetId,
+          tier: req.tier,
+        });
 
   if (!resolved) {
     return {

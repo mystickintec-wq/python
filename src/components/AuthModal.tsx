@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { KeyRound, Loader2, Mail, ShieldCheck, User, X } from 'lucide-react';
+import { KeyRound, Loader2, Lock, Mail, ShieldCheck, Ticket, User, X } from 'lucide-react';
 import { BRAND_LOGO_URL } from '../data/curriculum';
 import { useApp } from '../context/AppContext';
 
@@ -9,21 +9,34 @@ export const AuthModal: React.FC = () => {
   const {
     authModalOpen,
     closeAuthModal,
+    courseConfig,
     signInGoogleDirect,
     signInEmailPassword,
     registerEmailPassword,
     sendPasswordReset,
   } = useApp();
 
-  const [mode, setMode] = useState<AuthMode>('signin');
+  const initialInvite = (() => {
+    try {
+      const raw = new URLSearchParams(window.location.search).get('invite') || '';
+      return raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 32);
+    } catch {
+      return '';
+    }
+  })();
+
+  const [mode, setMode] = useState<AuthMode>(initialInvite ? 'register' : 'signin');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [inviteCode, setInviteCode] = useState(initialInvite);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   if (!authModalOpen) return null;
+
+  const isInviteOnlyBeta = (courseConfig.betaMode || 'invite_only') === 'invite_only';
 
   const formatFirebaseAuthError = (err: unknown): string => {
     const raw = err instanceof Error ? err.message : String(err);
@@ -56,7 +69,12 @@ export const AuthModal: React.FC = () => {
           setSubmitting(false);
           return;
         }
-        await registerEmailPassword(fullName, email, password);
+        if (isInviteOnlyBeta && !inviteCode.trim()) {
+          setErrorMsg('Registration is currently invite-only. Please enter your Beta Invite Code.');
+          setSubmitting(false);
+          return;
+        }
+        await registerEmailPassword(fullName, email, password, inviteCode);
       } else {
         await sendPasswordReset(email);
         setInfoMsg('Password reset link sent. Check your inbox.');
@@ -75,12 +93,12 @@ export const AuthModal: React.FC = () => {
       aria-modal="true"
       aria-labelledby="auth-modal-title"
     >
-      <div className="relative w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A1428] shadow-2xl overflow-hidden">
+      <div className="relative w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A1428] shadow-2xl">
         <button
           type="button"
           onClick={closeAuthModal}
           aria-label="Close sign in dialog"
-          className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
@@ -99,18 +117,47 @@ export const AuthModal: React.FC = () => {
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             Learn. Practice. Build. Master Python.
           </p>
+          {isInviteOnlyBeta && (
+            <div className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-[11px] font-medium text-amber-800 dark:text-[#E4BA5E]">
+              <Lock className="w-3 h-3 shrink-0" />
+              Controlled Beta · Existing accounts sign in freely · New signups require an invite code
+            </div>
+          )}
         </div>
 
         <div className="p-6 space-y-5">
           {/* Primary Google Sign-In */}
-          <button
-            type="button"
-            onClick={() => void signInGoogleDirect()}
-            className="w-full py-2.5 px-4 rounded-xl bg-[#D4A84B] hover:bg-[#E4BA5E] text-[#060E1F] font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
-          >
-            <ShieldCheck className="w-4 h-4" />
-            Continue with Google
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => void signInGoogleDirect(inviteCode)}
+              className="w-full py-2.5 px-4 rounded-xl bg-[#D4A84B] hover:bg-[#E4BA5E] text-[#060E1F] font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              Continue with Google
+            </button>
+            {isInviteOnlyBeta && mode === 'register' && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                New to Code Quest with Google? Enter your Beta Invite Code below before clicking Continue with Google.
+              </p>
+            )}
+            {isInviteOnlyBeta && mode !== 'register' && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                Invited Beta 1.0 tester?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('register');
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                  }}
+                  className="font-semibold text-[#B48425] dark:text-[#E4BA5E] hover:underline cursor-pointer"
+                >
+                  Enter your Invite Code first →
+                </button>
+              </p>
+            )}
+          </div>
 
           <div className="relative flex items-center justify-center">
             <div className="border-t border-slate-200 dark:border-slate-800 w-full" />
@@ -135,7 +182,7 @@ export const AuthModal: React.FC = () => {
                   setErrorMsg(null);
                   setInfoMsg(null);
                 }}
-                className={`py-1.5 rounded-md text-xs font-medium transition-colors ${
+                className={`py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                   mode === tab.id
                     ? 'bg-white dark:bg-[#112447] text-[#0A1931] dark:text-[#E4BA5E] shadow-xs'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -147,6 +194,29 @@ export const AuthModal: React.FC = () => {
           </div>
 
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+            {mode === 'register' && isInviteOnlyBeta && (
+              <div>
+                <label
+                  htmlFor="auth-beta-invite"
+                  className="block text-xs font-medium text-amber-700 dark:text-[#E4BA5E] mb-1"
+                >
+                  Beta Invite Code (Required for New Accounts)
+                </label>
+                <div className="relative">
+                  <Ticket className="w-4 h-4 text-[#D4A84B] absolute left-3 top-2.5" />
+                  <input
+                    id="auth-beta-invite"
+                    type="text"
+                    required
+                    value={inviteCode}
+                    onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                    placeholder="e.g. QUEST-BETA-01"
+                    className="w-full pl-9 pr-3 py-2 rounded-lg border border-amber-300 dark:border-amber-700/70 bg-amber-50/40 dark:bg-[#060E1F] text-sm font-mono uppercase tracking-wider text-[#0A1931] dark:text-slate-100 focus:outline-none focus:border-[#D4A84B]"
+                  />
+                </div>
+              </div>
+            )}
+
             {mode === 'register' && (
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
@@ -224,7 +294,9 @@ export const AuthModal: React.FC = () => {
               {mode === 'signin'
                 ? 'Sign In with Email'
                 : mode === 'register'
-                ? 'Create Student Account'
+                ? isInviteOnlyBeta
+                  ? 'Redeem Invite & Register'
+                  : 'Create Student Account'
                 : 'Send Reset Link'}
             </button>
           </form>

@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Award, CheckCircle2, Link2, Loader2, Printer, Send, ShieldCheck } from 'lucide-react';
+import { Award, CheckCircle2, Download, Link2, Loader2, Printer, Send, ShieldCheck } from 'lucide-react';
 import { BRAND_LOGO_URL, CAPSTONE_STARTER_CODE } from '../data/curriculum';
 import { useApp } from '../context/AppContext';
 import { PythonEditor } from '../components/PythonEditor';
+import { downloadCertificatePdf } from '../lib/certificatePdf';
 import type { CapstoneProofPayload } from '../lib/serverGraderClient';
 
 export const CapstoneView: React.FC = () => {
@@ -321,11 +322,36 @@ export const CapstoneView: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    const verifyUrl = `${window.location.origin}/verify?certificate=${encodeURIComponent(
+                      certificate.certificateNumber
+                    )}`;
+                    downloadCertificatePdf({
+                      studentName: certificate.studentName || account?.fullName || 'Python Explorer',
+                      courseTitle: certificate.courseTitle || '30 Days of Python — Code Quest',
+                      certificateNumber: certificate.certificateNumber,
+                      issuedDateLabel: new Date().toLocaleDateString('en-US', {
+                        year: 'numeric',
+                        month: 'long',
+                        day: 'numeric',
+                      }),
+                      verificationUrl: verifyUrl,
+                      verificationHash: certificate.verificationHash,
+                    });
+                    notify('PDF Certificate Downloaded', `${certificate.certificateNumber}.pdf saved.`, 'success');
+                  }}
+                  className="px-4 py-2.5 rounded-lg bg-[#10B981] hover:bg-[#059669] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  Download PDF
+                </button>
+                <button
+                  type="button"
                   onClick={() => window.print()}
                   className="px-5 py-2.5 rounded-lg bg-[#D4A84B] hover:bg-[#E4BA5E] text-[#060E1F] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
                 >
                   <Printer className="w-4 h-4" />
-                  Print / Save PDF
+                  Print
                 </button>
               </>
             )}

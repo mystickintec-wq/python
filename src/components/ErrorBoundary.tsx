@@ -1,5 +1,6 @@
 import React from 'react';
 import { BRAND_LOGO_URL } from '../data/curriculum';
+import { reportClientError } from '../lib/serverGraderClient';
 
 interface State {
   hasError: boolean;
@@ -21,6 +22,11 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
 
   componentDidCatch(error: Error) {
     console.error('ErrorBoundary caught error:', error);
+    reportClientError({
+      view: typeof window !== 'undefined' ? window.location.pathname : 'unknown',
+      code: 'ErrorBoundary',
+      message: error?.message || 'React render boundary error',
+    });
   }
 
   render() {

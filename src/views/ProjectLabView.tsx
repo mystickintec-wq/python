@@ -37,7 +37,7 @@ export const ProjectLabView: React.FC = () => {
   });
   const [categoryFilter, setCategoryFilter] = useState<ProjectCategory | 'all'>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<
-    DifficultyLevel | 'absolute_beginner' | 'all'
+    DifficultyLevel | 'absolute_beginner' | 'elementary' | 'professional' | 'all'
   >('all');
   const [activeProject, setActiveProject] = useState<ProjectLabItem | null>(null);
 
@@ -90,6 +90,10 @@ export const ProjectLabView: React.FC = () => {
       if (categoryFilter !== 'all' && p.category !== categoryFilter) return false;
       if (difficultyFilter === 'absolute_beginner') {
         if (p.beginnerTier !== 'absolute_beginner') return false;
+      } else if (difficultyFilter === 'elementary') {
+        if (p.difficulty !== 'beginner' || p.beginnerTier === 'absolute_beginner') return false;
+      } else if (difficultyFilter === 'professional') {
+        if (p.difficulty !== 'advanced' || (p.estimatedHours || 0) < 4) return false;
       } else if (difficultyFilter !== 'all' && p.difficulty !== difficultyFilter) {
         return false;
       }
@@ -553,16 +557,23 @@ export const ProjectLabView: React.FC = () => {
               value={difficultyFilter}
               onChange={(e) =>
                 setDifficultyFilter(
-                  e.target.value as DifficultyLevel | 'absolute_beginner' | 'all'
+                  e.target.value as
+                    | DifficultyLevel
+                    | 'absolute_beginner'
+                    | 'elementary'
+                    | 'professional'
+                    | 'all'
                 )
               }
               className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1C38] text-xs font-medium text-[#0A1931] dark:text-slate-200"
             >
               <option value="all">All Skill Tiers</option>
               <option value="absolute_beginner">Absolute Beginner</option>
-              <option value="beginner">Beginner</option>
-              <option value="intermediate">Intermediate</option>
-              <option value="advanced">Advanced</option>
+              <option value="beginner">Beginner Projects</option>
+              <option value="elementary">Elementary Projects</option>
+              <option value="intermediate">Intermediate Projects</option>
+              <option value="advanced">Advanced Projects</option>
+              <option value="professional">Professional Projects</option>
             </select>
           </div>
 

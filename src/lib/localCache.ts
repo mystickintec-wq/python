@@ -14,8 +14,8 @@ interface CacheEnvelope<T> {
 export const CACHE_TTLS = {
   PUBLIC_CATALOG_MS: 10 * 60 * 1000, // 10 minutes
   LEADERBOARD_MS: 5 * 60 * 1000, // 5 minutes
-  STUDENT_CORE_MS: 5 * 60 * 1000, // 5 minutes
-  STUDENT_HISTORY_MS: 5 * 60 * 1000, // 5 minutes
+  STUDENT_CORE_MS: 15 * 60 * 1000, // 15 minutes (mutations update cache optimistically)
+  STUDENT_HISTORY_MS: 10 * 60 * 1000, // 10 minutes (mutations update cache optimistically)
 } as const;
 
 export const CACHE_KEYS = {

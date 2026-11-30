@@ -50,7 +50,7 @@ function getOperationRule(block: string, op: 'get' | 'list' | 'create' | 'update
   return match[1].trim();
 }
 
-const ALL_24_COLLECTIONS = [
+const ALL_26_COLLECTIONS = [
   'users',
   'leaderboard',
   'courses',
@@ -75,16 +75,18 @@ const ALL_24_COLLECTIONS = [
   'admins',
   'auditLogs',
   'backupSnapshots',
+  'betaInvites',
+  'betaFeedback',
 ] as const;
 
-describe('Firestore Security Rules & Blueprint Parity (24 Collections)', () => {
+describe('Firestore Security Rules & Blueprint Parity (26 Collections)', () => {
   it('maintains 1:1 parity between firebase-blueprint.json and firestore.rules', () => {
     const blueprintCollections = Object.keys(blueprint.firestore).map((p) =>
       p.replace(/^\//, '').split('/')[0]
     );
-    expect(blueprintCollections.sort()).toEqual([...ALL_24_COLLECTIONS].sort());
+    expect(blueprintCollections.sort()).toEqual([...ALL_26_COLLECTIONS].sort());
 
-    for (const col of ALL_24_COLLECTIONS) {
+    for (const col of ALL_26_COLLECTIONS) {
       const block = extractCollectionBlock(col);
       expect(block).toContain(`match /${col}/{`);
       // Explicit rule for every CRUD + list operation (no implicit gaps)
@@ -137,8 +139,10 @@ describe('RBAC Matrix: Student vs Instructor vs Administrator', () => {
     expect(updateRule).toContain('incoming().role == existing().role');
     expect(updateRule).toContain('incoming().email == existing().email');
     expect(updateRule).toContain("affectedKeys().hasOnly(['fullName', 'avatarUrl', 'dailyGoalXp', 'updatedAt'])");
-    // Admin may adjust role
-    expect(updateRule).toContain("affectedKeys().hasOnly(['fullName', 'avatarUrl', 'role', 'dailyGoalXp', 'updatedAt'])");
+    // Admin may adjust role and beta/production cohort segmentation
+    expect(updateRule).toContain(
+      "affectedKeys().hasOnly(['fullName', 'avatarUrl', 'role', 'dailyGoalXp', 'accountType', 'cohortTag', 'updatedAt'])"
+    );
   });
 
   it('grants Instructors (isStaff) curriculum & grading permissions without exposing Admin-only controls', () => {
@@ -199,19 +203,50 @@ describe('RBAC Matrix: Student vs Instructor vs Administrator', () => {
     expect(getOperationRule(auditBlock, 'update')).toBe('false');
     expect(getOperationRule(auditBlock, 'delete')).toBe('false');
   });
+
+  it('protects Controlled Beta collections (betaInvites & betaFeedback) from unauthorized tampering', () => {
+    const invitesBlock = extractCollectionBlock('betaInvites');
+    // Public exact-code get only; never public list
+    expect(getOperationRule(invitesBlock, 'get')).toContain('isValidId(inviteCode)');
+    expect(getOperationRule(invitesBlock, 'list')).toBe('isAdmin()');
+    expect(getOperationRule(invitesBlock, 'create')).toContain('isAdmin()');
+    expect(getOperationRule(invitesBlock, 'delete')).toContain('isAdmin()');
+    // Signed-in redemption may only increment usedCount by +1 while active and under maxUses
+    const inviteUpdate = getOperationRule(invitesBlock, 'update');
+    expect(inviteUpdate).toContain('existing().active == true');
+    expect(inviteUpdate).toContain('existing().usedCount < existing().maxUses');
+    expect(inviteUpdate).toContain('incoming().usedCount == existing().usedCount + 1');
+
+    const fbBlock = extractCollectionBlock('betaFeedback');
+    expect(getOperationRule(fbBlock, 'list')).toContain('resource.data.userId == request.auth.uid');
+    expect(getOperationRule(fbBlock, 'list')).toContain('isAdmin()');
+    expect(getOperationRule(fbBlock, 'create')).toContain("incoming().status == 'open'");
+    expect(getOperationRule(fbBlock, 'update')).toContain('isAdmin()');
+    expect(getOperationRule(fbBlock, 'delete')).toContain('isAdmin()');
+  });
 });
 
-describe('Adversarial ("Dirty Dozen") Security Invariants', () => {
-  it('prevents Student XP farming, rollback, or duplicate XP grants', () => {
+describe('Adversarial ("Dirty Dozen") & XP Anti-Cheat Security Invariants', () => {
+  it('prevents Student XP farming, duplicate rewards, arbitrary sourceKeys, and unbacked leaderboard increments', () => {
     const lbBlock = extractCollectionBlock('leaderboard');
     expect(getOperationRule(lbBlock, 'create')).toContain('incoming().totalXp == 0');
     const lbUpdate = getOperationRule(lbBlock, 'update');
     expect(lbUpdate).toContain('incoming().totalXp >= existing().totalXp');
     expect(lbUpdate).toContain('(incoming().totalXp - existing().totalXp) <= 500');
+    // Leaderboard XP increment must atomically link to a newly created xpTransaction with exact matching delta
+    expect(lbUpdate).toContain('existsAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId))');
+    expect(lbUpdate).toContain(
+      '(incoming().totalXp - existing().totalXp) == getAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId)).data.amount'
+    );
+    expect(lbUpdate).toContain('(incoming().completedDaysCount - existing().completedDaysCount) <= 1');
+    expect(lbUpdate).toContain('incoming().longestStreak >= existing().longestStreak');
 
-    // xpTransactions is strictly immutable (no update) and bounded 1..500 XP
+    // xpTransactions is strictly immutable, bounded 1..500 XP, enforces canonical sourceKey allowlist, and deterministic txId
     const txBlock = extractCollectionBlock('xpTransactions');
     expect(getOperationRule(txBlock, 'update')).toBe('false');
+    expect(getOperationRule(txBlock, 'create')).toContain("txId == request.auth.uid + '_' + incoming().sourceKey");
+    expect(rulesSource).toContain('function isValidXpSourceKey(key)');
+    expect(rulesSource).toContain('isValidXpSourceKey(data.sourceKey)');
     expect(rulesSource).toContain('data.amount is number && data.amount > 0 && data.amount <= 500');
 
     // userProgress XP awarded flags are strictly monotonic (cannot flip true -> false)
@@ -238,17 +273,42 @@ describe('Adversarial ("Dirty Dozen") Security Invariants', () => {
     }
   });
 
-  it('enforces immutable student history and safe public certificate lookup', () => {
+  it('enforces cross-student isolation while allowing complete Admin backups and disaster recovery', () => {
+    const privateStudentCollections = [
+      'codeDrafts',
+      'userProgress',
+      'quizAttempts',
+      'codingSubmissions',
+      'xpTransactions',
+      'dailyActivity',
+      'userAchievements',
+      'certificates',
+    ] as const;
+
+    for (const col of privateStudentCollections) {
+      const block = extractCollectionBlock(col);
+      const listRule = getOperationRule(block, 'list');
+      expect(listRule).toContain('resource.data.userId == request.auth.uid');
+      expect(listRule).toContain('isAdmin()');
+      // Students cannot read another student's private records (no public or unguarded list)
+      expect(listRule).not.toBe('true');
+      expect(listRule).not.toBe('isSignedIn()');
+    }
+
     for (const col of ['quizAttempts', 'codingSubmissions', 'userAchievements', 'certificates'] as const) {
       const block = extractCollectionBlock(col);
       expect(getOperationRule(block, 'update')).toBe('false');
-      expect(getOperationRule(block, 'list')).toContain('resource.data.userId == request.auth.uid');
     }
 
-    // Public certificates allow direct get by certificateNumber, never public listing
+    // Certificates enforce canonical {uid}_python30 ID for student creates
+    const certBlock = extractCollectionBlock('certificates');
+    expect(getOperationRule(certBlock, 'create')).toContain("certId == request.auth.uid + '_python30'");
+
+    // Public certificates allow direct get by certificateNumber, never public listing, and enforce canonical ID format
     const pubCertBlock = extractCollectionBlock('publicCertificates');
     expect(getOperationRule(pubCertBlock, 'get')).toBe('isValidId(certNumber)');
     expect(getOperationRule(pubCertBlock, 'list')).toBe('isAdmin()');
+    expect(getOperationRule(pubCertBlock, 'create')).toContain("certNumber.matches('^PY30-[A-Z0-9]{6}-[0-9]{4}$')");
     expect(getOperationRule(pubCertBlock, 'create')).toContain("incoming().status == 'valid'");
     expect(getOperationRule(pubCertBlock, 'create')).toContain('incoming().certificateNumber == certNumber');
     expect(getOperationRule(pubCertBlock, 'update')).toContain('isAdmin()');
@@ -263,8 +323,8 @@ describe('Adversarial ("Dirty Dozen") Security Invariants', () => {
     expect(getOperationRule(repliesBlock, 'update')).toContain('isStaff()');
   });
 
-  it('requires valid document IDs and server-trusted timestamps across collections', () => {
-    for (const col of ALL_24_COLLECTIONS) {
+  it('requires valid document IDs and server-trusted timestamps across all 26 collections', () => {
+    for (const col of ALL_26_COLLECTIONS) {
       const block = extractCollectionBlock(col);
       expect(getOperationRule(block, 'get')).toContain('isValidId(');
       expect(getOperationRule(block, 'create')).toContain('isValidId(');

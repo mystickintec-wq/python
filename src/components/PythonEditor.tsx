@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
   ClipboardCopy,
@@ -17,12 +18,22 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Wand2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { loadCodeDraft, saveCodeDraft } from '../lib/gamification';
+import {
+  applyPythonCompletion,
+  computeAutoIndentOnEnter,
+  explainPythonErrorForBeginners,
+  extractPythonErrorLine,
+  getPythonCompletions,
+  type CompletionCandidate,
+} from '../lib/pythonIdeHelpers';
 import {
   codeUsesInput,
   pythonSandbox,
@@ -36,6 +47,7 @@ import {
   type ServerAssessmentSpec,
   type ServerGradeClientResult,
 } from '../lib/serverGraderClient';
+import type { TutorLearningLevel } from '../lib/tutorMarkdown';
 import type { UnitTestCase } from '../types';
 
 interface PythonEditorProps {
@@ -63,6 +75,26 @@ interface HistoryEntry {
   summary: string;
   stdout: string;
   error: string | null;
+}
+
+interface AiCodeReviewData {
+  summary: string;
+  errorsAndBugs: string[];
+  readabilityFeedback: string[];
+  bestPractices: string[];
+  complexityAnalysis: string;
+  alternativeApproach: string;
+  nextHint: string;
+  model?: string;
+}
+
+function inferLevelFromCompletedDays(completedDays: number): TutorLearningLevel {
+  if (completedDays <= 2) return 'absolute_beginner';
+  if (completedDays <= 7) return 'beginner';
+  if (completedDays <= 13) return 'elementary';
+  if (completedDays <= 20) return 'intermediate';
+  if (completedDays <= 26) return 'advanced';
+  return 'professional';
 }
 
 const PY_KEYWORDS = new Set([
@@ -184,7 +216,7 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
   onCodeChange,
   externalCodeTrigger,
 }) => {
-  const { firebaseUser, openAuthModal } = useApp();
+  const { firebaseUser, myLeaderboard, openAuthModal } = useApp();
   const [code, setCode] = useState(initialCode);
   const [running, setRunning] = useState(false);
   const [verifyingServer, setVerifyingServer] = useState(false);
@@ -196,6 +228,14 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
   const [showHistory, setShowHistory] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [draftState, setDraftState] = useState<'idle' | 'restored' | 'saving' | 'saved'>('idle');
+
+  // Autocomplete & AI Code Reviewer states
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [completions, setCompletions] = useState<CompletionCandidate[]>([]);
+  const [selectedCompletionIdx, setSelectedCompletionIdx] = useState(0);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [codeReview, setCodeReview] = useState<AiCodeReviewData | null>(null);
 
   const [runtimeStatus, setRuntimeStatus] = useState<SandboxRuntimeStatus>('idle');
   const [runtimeDetail, setRuntimeDetail] = useState('');
@@ -283,6 +323,16 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
     [stdinText]
   );
 
+  const activeErrorText = runResult?.error || runResult?.stderr || null;
+  const errorLineNumber = useMemo(
+    () => extractPythonErrorLine(activeErrorText),
+    [activeErrorText]
+  );
+  const beginnerErrorTip = useMemo(
+    () => explainPythonErrorForBeginners(activeErrorText),
+    [activeErrorText]
+  );
+
   const persistDraft = (nextCode: string) => {
     if (!localStorageKey || !draftScopeKey) return;
     try {
@@ -314,7 +364,59 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
     setHistory((prev) => [{ ...entry, id: Date.now(), time }, ...prev].slice(0, 12));
   };
 
+  const refreshCompletions = (nextCode: string, cursorPos: number) => {
+    const matches = getPythonCompletions(nextCode, cursorPos);
+    setCompletions(matches);
+    setSelectedCompletionIdx(0);
+  };
+
+  const insertCompletion = (candidate: CompletionCandidate) => {
+    const target = textareaRef.current;
+    const cursorPos = target ? target.selectionStart : code.length;
+    const { nextCode, nextCursor } = applyPythonCompletion(code, cursorPos, candidate);
+    updateCode(nextCode);
+    setCompletions([]);
+    setSelectedCompletionIdx(0);
+    window.requestAnimationFrame(() => {
+      if (target) {
+        target.focus();
+        target.selectionStart = target.selectionEnd = nextCursor;
+      }
+    });
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      setCompletions([]);
+      void handleRun();
+      return;
+    }
+
+    if (completions.length > 0) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setCompletions([]);
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedCompletionIdx((prev) => (prev + 1) % completions.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedCompletionIdx((prev) => (prev - 1 + completions.length) % completions.length);
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const chosen = completions[selectedCompletionIdx] || completions[0];
+        if (chosen) insertCompletion(chosen);
+        return;
+      }
+    }
+
     if (e.key === 'Tab') {
       e.preventDefault();
       const target = e.currentTarget;
@@ -325,9 +427,57 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
       window.requestAnimationFrame(() => {
         target.selectionStart = target.selectionEnd = start + 4;
       });
-    } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault();
-      void handleRun();
+      return;
+    }
+
+    if (e.key === 'Enter') {
+      const target = e.currentTarget;
+      if (target.selectionStart === target.selectionEnd) {
+        e.preventDefault();
+        const { nextCode, nextCursor } = computeAutoIndentOnEnter(code, target.selectionStart);
+        updateCode(nextCode);
+        setCompletions([]);
+        window.requestAnimationFrame(() => {
+          target.selectionStart = target.selectionEnd = nextCursor;
+        });
+      }
+    }
+  };
+
+  const handleAiCodeReview = async () => {
+    if (!code.trim()) return;
+    setReviewLoading(true);
+    setReviewError(null);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (firebaseUser) {
+        try {
+          const idToken = await firebaseUser.getIdToken();
+          headers.Authorization = `Bearer ${idToken}`;
+        } catch {
+          // Proceed as guest if token refresh fails
+        }
+      }
+      const level = inferLevelFromCompletedDays(myLeaderboard?.completedDaysCount ?? 0);
+      const resp = await fetch('/api/tutor/review-code', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          code,
+          level,
+          goal: title,
+          lastError: activeErrorText || undefined,
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as AiCodeReviewData & { error?: string };
+      if (!resp.ok) {
+        throw new Error(data.error || `AI Code Review unavailable (${resp.status}).`);
+      }
+      setCodeReview(data);
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : 'Unable to run AI Code Review right now.');
+    } finally {
+      setReviewLoading(false);
     }
   };
 
@@ -581,6 +731,21 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
 
           <button
             type="button"
+            onClick={() => void handleAiCodeReview()}
+            disabled={reviewLoading || !code.trim()}
+            className="px-2.5 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-xs font-semibold text-sky-300 flex items-center gap-1.5 transition-colors disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            title="Get structured pedagogical feedback from the Gemini AI Code Reviewer"
+          >
+            {reviewLoading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            <span>AI Review</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setFullscreen((f) => !f)}
             className="p-1.5 rounded-lg border border-slate-700 hover:border-slate-500 text-slate-300 transition-colors"
             title={fullscreen ? 'Exit full screen' : 'Full screen editor'}
@@ -697,9 +862,22 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
           aria-hidden="true"
           className="select-none py-4 px-3 text-right text-slate-600 bg-[#071022]/80 border-r border-slate-800/80 tabular-nums shrink-0 min-w-[3rem]"
         >
-          {lines.map((_, idx) => (
-            <div key={idx}>{idx + 1}</div>
-          ))}
+          {lines.map((_, idx) => {
+            const lineNum = idx + 1;
+            const isErrorLine = errorLineNumber === lineNum;
+            return (
+              <div
+                key={idx}
+                className={
+                  isErrorLine
+                    ? 'text-rose-400 font-bold bg-rose-500/20 -mx-3 px-3 rounded-r'
+                    : undefined
+                }
+              >
+                {lineNum}
+              </div>
+            );
+          })}
         </div>
 
         <div className="relative flex-1 min-w-0">
@@ -707,15 +885,34 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
             aria-hidden="true"
             className="pointer-events-none p-4 m-0 whitespace-pre font-mono text-sm leading-6 text-slate-100"
           >
-            {lines.map((line, idx) => (
-              <div key={idx}>{highlightPythonLine(line)}</div>
-            ))}
+            {lines.map((line, idx) => {
+              const isErrorLine = errorLineNumber === idx + 1;
+              return (
+                <div
+                  key={idx}
+                  className={
+                    isErrorLine
+                      ? 'bg-rose-500/15 -mx-4 px-4 border-l-2 border-rose-400'
+                      : undefined
+                  }
+                >
+                  {highlightPythonLine(line)}
+                </div>
+              );
+            })}
           </pre>
 
           <textarea
+            ref={textareaRef}
             value={code}
-            onChange={(e) => updateCode(e.target.value)}
+            onChange={(e) => {
+              updateCode(e.target.value);
+              refreshCompletions(e.target.value, e.target.selectionStart);
+            }}
             onKeyDown={handleKeyDown}
+            onBlur={() => {
+              window.setTimeout(() => setCompletions([]), 160);
+            }}
             spellCheck={false}
             autoCapitalize="off"
             autoComplete="off"
@@ -725,6 +922,128 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
           />
         </div>
       </div>
+
+      {/* Inline Lightweight Autocomplete Bar */}
+      {completions.length > 0 && (
+        <div className="px-4 py-1.5 bg-[#071022] border-t border-slate-800 flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-[11px] text-slate-500 mr-1">
+            Tab to insert · Esc to dismiss:
+          </span>
+          {completions.map((cand, idx) => (
+            <button
+              key={`${cand.kind}-${cand.label}`}
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                insertCompletion(cand);
+              }}
+              className={`px-2 py-0.5 rounded font-mono text-xs transition-colors cursor-pointer ${
+                idx === selectedCompletionIdx
+                  ? 'bg-[#D4A84B] text-[#060E1F] font-semibold'
+                  : 'bg-slate-800/90 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              {cand.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* AI Code Reviewer Feedback Drawer */}
+      {(reviewError || codeReview) && (
+        <div className="border-t border-sky-900/60 bg-[#08152C] px-4 py-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5" />
+              Gemini AI Code Review
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setCodeReview(null);
+                setReviewError(null);
+              }}
+              className="p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+              aria-label="Close AI code review"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {reviewError && (
+            <p className="text-xs text-rose-300 bg-rose-950/30 border border-rose-900/60 rounded-lg px-3 py-2">
+              {reviewError}
+            </p>
+          )}
+
+          {codeReview && (
+            <div className="space-y-2.5 text-xs text-slate-200">
+              <p className="leading-relaxed text-slate-200">{codeReview.summary}</p>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {codeReview.errorsAndBugs.length > 0 && (
+                  <div className="p-3 rounded-lg bg-rose-950/25 border border-rose-900/50 space-y-1">
+                    <p className="font-semibold text-rose-300">Bugs & Edge Cases</p>
+                    <ul className="list-disc pl-4 space-y-1 text-rose-200/90">
+                      {codeReview.errorsAndBugs.map((item, i) => (
+                        <li key={i}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {codeReview.readabilityFeedback.length > 0 && (
+                  <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1">
+                    <p className="font-semibold text-[#E4BA5E]">Readability & PEP 8</p>
+                    <ul className="list-disc pl-4 space-y-1 text-slate-300">
+                      {codeReview.readabilityFeedback.map((item, i) => (
+                        <li key={i}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {codeReview.bestPractices.length > 0 && (
+                  <div className="p-3 rounded-lg bg-emerald-950/20 border border-emerald-900/50 space-y-1">
+                    <p className="font-semibold text-[#5FFFA8]">Python Best Practices</p>
+                    <ul className="list-disc pl-4 space-y-1 text-emerald-100/90">
+                      {codeReview.bestPractices.map((item, i) => (
+                        <li key={i}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {(codeReview.complexityAnalysis || codeReview.alternativeApproach) && (
+                  <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1.5">
+                    {codeReview.complexityAnalysis && (
+                      <p className="text-slate-300">
+                        <span className="font-semibold text-sky-300">Complexity: </span>
+                        {codeReview.complexityAnalysis}
+                      </p>
+                    )}
+                    {codeReview.alternativeApproach && (
+                      <p className="text-slate-300">
+                        <span className="font-semibold text-sky-300">Alternative Idea: </span>
+                        {codeReview.alternativeApproach}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {codeReview.nextHint && (
+                <div className="px-3 py-2 rounded-lg bg-[#D4A84B]/10 border border-[#D4A84B]/40 text-[#E4BA5E] flex items-start gap-2">
+                  <Lightbulb className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="font-semibold">Next Step Hint:</strong> {codeReview.nextHint}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Console Output & Unit Test Results Panel */}
       <div className="border-t border-slate-800 bg-[#050B18] p-4 max-h-80 overflow-y-auto">
@@ -846,11 +1165,24 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
             )}
 
             {(runResult?.error || runResult?.stderr) && (
-              <div>
-                <p className="text-[11px] uppercase tracking-wider text-rose-400 mb-1">Error Console</p>
-                <pre className="text-xs font-mono text-rose-300 whitespace-pre-wrap break-words bg-rose-950/30 p-3 rounded-lg border border-rose-900/60">
-                  {runResult.error || runResult.stderr}
-                </pre>
+              <div className="space-y-2">
+                <div>
+                  <p className="text-[11px] uppercase tracking-wider text-rose-400 mb-1">
+                    Error Console {errorLineNumber ? `· Line ${errorLineNumber} highlighted` : ''}
+                  </p>
+                  <pre className="text-xs font-mono text-rose-300 whitespace-pre-wrap break-words bg-rose-950/30 p-3 rounded-lg border border-rose-900/60">
+                    {runResult.error || runResult.stderr}
+                  </pre>
+                </div>
+                {beginnerErrorTip && (
+                  <div className="px-3 py-2.5 rounded-lg bg-amber-950/30 border border-amber-800/60 text-xs text-amber-200 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-[#E4BA5E] shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-semibold text-[#E4BA5E]">Why did this happen?</p>
+                      <p className="mt-0.5 leading-relaxed">{beginnerErrorTip}</p>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

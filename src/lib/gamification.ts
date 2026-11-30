@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { ACHIEVEMENTS_CATALOG, getLevelForXp } from '../data/curriculum';
 import type {
+  AccountType,
   CourseConfig,
   DailyActivity,
   ExerciseTierKey,
@@ -22,6 +23,7 @@ import type {
   UserProgress,
 } from '../types';
 import { BOOTSTRAPPED_ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './firebase';
+import { requestVerifiedXpReceipt } from './serverGraderClient';
 
 // ── Pure Deterministic Helpers (exported for Vitest unit tests) ──────────────
 
@@ -115,7 +117,10 @@ export function computePeriodXpUpdate(
 
 // ── User Bootstrap ───────────────────────────────────────────────────────────
 
-export async function ensureUserBootstrap(firebaseUser: FirebaseUser): Promise<UserAccount> {
+export async function ensureUserBootstrap(
+  firebaseUser: FirebaseUser,
+  options?: { accountType?: AccountType; cohortTag?: string }
+): Promise<UserAccount> {
   const uid = firebaseUser.uid;
   const userRef = doc(db, 'users', uid);
   const lbRef = doc(db, 'leaderboard', uid);
@@ -129,6 +134,8 @@ export async function ensureUserBootstrap(firebaseUser: FirebaseUser): Promise<U
   ).slice(0, 120);
   const avatarUrl = (firebaseUser.photoURL || '').slice(0, 500);
   const email = (firebaseUser.email || '').slice(0, 200);
+  const resolvedAccountType: AccountType | undefined = options?.accountType;
+  const resolvedCohortTag = options?.cohortTag ? options.cohortTag.slice(0, 60) : undefined;
 
   try {
     const userSnap = await getDoc(userRef);
@@ -142,6 +149,8 @@ export async function ensureUserBootstrap(firebaseUser: FirebaseUser): Promise<U
         avatarUrl,
         role: isBootstrappedAdmin ? 'admin' : 'student',
         dailyGoalXp: 150,
+        ...(resolvedAccountType ? { accountType: resolvedAccountType } : {}),
+        ...(resolvedCohortTag ? { cohortTag: resolvedCohortTag } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -169,6 +178,8 @@ export async function ensureUserBootstrap(firebaseUser: FirebaseUser): Promise<U
         currentStreak: 0,
         longestStreak: 0,
         completedDaysCount: 0,
+        ...(account.accountType ? { accountType: account.accountType } : {}),
+        ...(account.cohortTag ? { cohortTag: account.cohortTag } : {}),
         updatedAt: serverTimestamp(),
       };
       await setDoc(lbRef, lbDoc);
@@ -233,10 +244,15 @@ export async function recordMissionActivity(params: {
   const lbRef = doc(db, 'leaderboard', uid);
   const dailyRef = doc(db, 'dailyActivity', activityId);
 
-  const boundedXp = Math.max(1, Math.min(500, Math.round(xpAmount)));
-  const deterministicTxId = courseConfig.allowReplayXp
-    ? `${uid}_day_${dayNumber}_${activity}_${Date.now()}`
-    : `${uid}_day_${dayNumber}_${activity}`;
+  const sourceKey = `day_${dayNumber}_${activity}`;
+  const requestedBoundedXp = Math.max(1, Math.min(500, Math.round(xpAmount)));
+  const serverReceipt = await requestVerifiedXpReceipt({
+    sourceKey,
+    requestedXp: requestedBoundedXp,
+    allowReplay: false,
+  });
+  const boundedXp = serverReceipt.amount ? Math.min(requestedBoundedXp, serverReceipt.amount) : requestedBoundedXp;
+  const deterministicTxId = `${uid}_${sourceKey}`;
   const txRef = doc(db, 'xpTransactions', deterministicTxId);
 
   try {
@@ -261,9 +277,10 @@ export async function recordMissionActivity(params: {
         (activity === 'tier1' && Boolean(prevProg.tier1Passed)) ||
         (activity === 'tier2' && Boolean(prevProg.tier2Passed)) ||
         (activity === 'tier3' && Boolean(prevProg.tier3Passed)) ||
-        (!courseConfig.allowReplayXp && existingTxSnap.exists());
+        existingTxSnap.exists() ||
+        Boolean(serverReceipt.duplicate);
 
-      const shouldAwardXp = !alreadyAwarded;
+      const shouldAwardXp = !alreadyAwarded && serverReceipt.approved;
       const xpToAward = shouldAwardXp ? boundedXp : 0;
 
       const isAnyChallenge =
@@ -333,6 +350,7 @@ export async function recordMissionActivity(params: {
           currentStreak,
           longestStreak,
           completedDaysCount,
+          ...(shouldAwardXp ? { lastTxId: deterministicTxId } : {}),
           updatedAt: serverTimestamp(),
         });
       }
@@ -351,7 +369,9 @@ export async function recordMissionActivity(params: {
           userId: uid,
           amount: xpToAward,
           reason: reasonMap[activity].slice(0, 240),
-          sourceKey: `day_${dayNumber}_${activity}`,
+          sourceKey,
+          ...(serverReceipt.verificationHash ? { verificationHash: serverReceipt.verificationHash } : {}),
+          verifiedByServer: Boolean(serverReceipt.verifiedByServer),
           createdAt: serverTimestamp(),
         });
       }
@@ -388,17 +408,32 @@ export async function awardStandaloneXp(params: {
   xpAmount: number;
   dailyActivities: DailyActivity[];
   allowReplay?: boolean;
+  countAsDailyActivity?: boolean;
 }): Promise<{ xpAwarded: number; newTotalXp: number; newLevel: string }> {
-  const { uid, sourceKey, reason, xpAmount, dailyActivities, allowReplay = false } = params;
+  const {
+    uid,
+    sourceKey,
+    reason,
+    xpAmount,
+    dailyActivities,
+    allowReplay = false,
+    countAsDailyActivity = true,
+  } = params;
   const cleanKey = sourceKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
-  const txId = allowReplay ? `${uid}_${cleanKey}_${Date.now()}` : `${uid}_${cleanKey}`;
+  const txId = `${uid}_${cleanKey}`;
   const today = getTodayDateString();
   const yesterday = getYesterdayDateString();
 
   const txRef = doc(db, 'xpTransactions', txId);
   const lbRef = doc(db, 'leaderboard', uid);
   const dailyRef = doc(db, 'dailyActivity', `${uid}_${today}`);
-  const boundedXp = Math.max(1, Math.min(500, Math.round(xpAmount)));
+  const requestedBoundedXp = Math.max(1, Math.min(500, Math.round(xpAmount)));
+  const serverReceipt = await requestVerifiedXpReceipt({
+    sourceKey: cleanKey,
+    requestedXp: requestedBoundedXp,
+    allowReplay: false,
+  });
+  const boundedXp = serverReceipt.amount ? Math.min(requestedBoundedXp, serverReceipt.amount) : requestedBoundedXp;
 
   try {
     return await runTransaction(db, async (tx) => {
@@ -411,7 +446,7 @@ export async function awardStandaloneXp(params: {
       const prevLb = lbSnap.exists() ? (lbSnap.data() as LeaderboardProfile) : null;
       const prevXp = prevLb?.totalXp ?? 0;
 
-      if (!allowReplay && txSnap.exists()) {
+      if (txSnap.exists() || serverReceipt.duplicate || !serverReceipt.approved) {
         return {
           xpAwarded: 0,
           newTotalXp: prevXp,
@@ -427,18 +462,25 @@ export async function awardStandaloneXp(params: {
       const hadActivityYesterday = dailyActivities.some(
         (a) => a.activityDate === yesterday && a.activitiesCompleted > 0
       );
-      const { currentStreak, longestStreak } = computeStreakUpdate({
-        previousStreak: prevLb?.currentStreak ?? 0,
-        previousLongest: prevLb?.longestStreak ?? 0,
-        hadActivityToday,
-        hadActivityYesterday,
-      });
+      const { currentStreak, longestStreak } = countAsDailyActivity
+        ? computeStreakUpdate({
+            previousStreak: prevLb?.currentStreak ?? 0,
+            previousLongest: prevLb?.longestStreak ?? 0,
+            hadActivityToday,
+            hadActivityYesterday,
+          })
+        : {
+            currentStreak: prevLb?.currentStreak ?? 0,
+            longestStreak: prevLb?.longestStreak ?? 0,
+          };
 
       tx.set(txRef, {
         userId: uid,
         amount: boundedXp,
         reason: reason.slice(0, 240),
         sourceKey: cleanKey,
+        ...(serverReceipt.verificationHash ? { verificationHash: serverReceipt.verificationHash } : {}),
+        verifiedByServer: Boolean(serverReceipt.verifiedByServer),
         createdAt: serverTimestamp(),
       });
 
@@ -449,18 +491,21 @@ export async function awardStandaloneXp(params: {
           currentLevel: newLevel,
           currentStreak,
           longestStreak,
+          lastTxId: txId,
           updatedAt: serverTimestamp(),
         });
       }
 
-      const prevDaily = dailySnap.exists() ? (dailySnap.data() as DailyActivity) : null;
-      tx.set(dailyRef, {
-        userId: uid,
-        activityDate: today,
-        xpEarned: Math.min(5000, (prevDaily?.xpEarned ?? 0) + boundedXp),
-        activitiesCompleted: Math.min(200, (prevDaily?.activitiesCompleted ?? 0) + 1),
-        updatedAt: serverTimestamp(),
-      });
+      if (countAsDailyActivity) {
+        const prevDaily = dailySnap.exists() ? (dailySnap.data() as DailyActivity) : null;
+        tx.set(dailyRef, {
+          userId: uid,
+          activityDate: today,
+          xpEarned: Math.min(5000, (prevDaily?.xpEarned ?? 0) + boundedXp),
+          activitiesCompleted: Math.min(200, (prevDaily?.activitiesCompleted ?? 0) + 1),
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       return { xpAwarded: boundedXp, newTotalXp, newLevel };
     });
@@ -502,12 +547,18 @@ export async function checkAndUnlockAchievements(params: {
 
     const uaId = `${uid}_${def.key}`;
     const uaRef = doc(db, 'userAchievements', uaId);
-    const txRef = doc(db, 'xpTransactions', `${uid}_ach_${def.key}`);
+    const achTxId = `${uid}_ach_${def.key}`;
+    const txRef = doc(db, 'xpTransactions', achTxId);
     const lbRef = doc(db, 'leaderboard', uid);
 
     try {
+      const achReceipt =
+        def.xpReward > 0
+          ? await requestVerifiedXpReceipt({ sourceKey: `ach_${def.key}`, requestedXp: def.xpReward })
+          : { approved: true, verifiedByServer: false };
+
       await runTransaction(db, async (tx) => {
-        const [uaSnap, lbSnap] = await Promise.all([tx.get(uaRef), tx.get(lbRef)]);
+        const [uaSnap, lbSnap, existingTxSnap] = await Promise.all([tx.get(uaRef), tx.get(lbRef), tx.get(txRef)]);
         if (uaSnap.exists()) return;
 
         tx.set(uaRef, {
@@ -519,12 +570,14 @@ export async function checkAndUnlockAchievements(params: {
           unlockedAt: serverTimestamp(),
         });
 
-        if (def.xpReward > 0) {
+        if (def.xpReward > 0 && !existingTxSnap.exists() && achReceipt.approved && !achReceipt.duplicate) {
           tx.set(txRef, {
             userId: uid,
             amount: def.xpReward,
             reason: `Unlocked Achievement: ${def.name}`,
             sourceKey: `ach_${def.key}`,
+            ...(achReceipt.verificationHash ? { verificationHash: achReceipt.verificationHash } : {}),
+            verifiedByServer: Boolean(achReceipt.verifiedByServer),
             createdAt: serverTimestamp(),
           });
 
@@ -536,6 +589,7 @@ export async function checkAndUnlockAchievements(params: {
               totalXp: updatedXp,
               ...periodUpdate,
               currentLevel: getLevelForXp(updatedXp).name,
+              lastTxId: achTxId,
               updatedAt: serverTimestamp(),
             });
           }

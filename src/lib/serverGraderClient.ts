@@ -193,3 +193,83 @@ export async function verifyCertificateServerSeal(params: {
     return false;
   }
 }
+
+export interface VerifiedXpReceiptResult {
+  approved: boolean;
+  duplicate?: boolean;
+  amount?: number;
+  verificationHash?: string;
+  verifiedByServer: boolean;
+  offlineFallback?: boolean;
+}
+
+export async function requestVerifiedXpReceipt(params: {
+  sourceKey: string;
+  requestedXp: number;
+  allowReplay?: boolean;
+  assessmentProof?: {
+    assessmentType: ServerAssessmentType;
+    targetId: string;
+    tier?: string;
+    passedCount: number;
+    totalCount: number;
+    verifiedAt: string;
+    signature: string;
+  };
+}): Promise<VerifiedXpReceiptResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    return { approved: true, verifiedByServer: false, offlineFallback: true };
+  }
+  try {
+    const idToken = await user.getIdToken();
+    const resp = await fetch('/api/xp/verify-award', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(params),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      approved?: boolean;
+      duplicate?: boolean;
+      amount?: number;
+      verificationHash?: string;
+      verifiedByServer?: boolean;
+    };
+    if (resp.status === 409 && data.duplicate) {
+      return { approved: false, duplicate: true, verifiedByServer: true };
+    }
+    if (resp.ok && data.approved) {
+      return {
+        approved: true,
+        amount: data.amount,
+        verificationHash: data.verificationHash,
+        verifiedByServer: Boolean(data.verifiedByServer),
+      };
+    }
+    return { approved: true, verifiedByServer: false, offlineFallback: true };
+  } catch {
+    return { approved: true, verifiedByServer: false, offlineFallback: true };
+  }
+}
+
+export function reportClientError(params: { view: string; code: string; message: string }): void {
+  try {
+    if (typeof fetch !== 'function') return;
+    void fetch('/api/telemetry/client-error', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        view: params.view.slice(0, 48),
+        code: params.code.slice(0, 48),
+        message: params.message.slice(0, 220),
+      }),
+      keepalive: true,
+    }).catch(() => undefined);
+  } catch {
+    // Telemetry must never throw
+  }
+}
+
