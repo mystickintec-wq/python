@@ -628,6 +628,25 @@ print(json.dumps({
 export async function gradePythonServerSide(req: ServerGradeRequest): Promise<ServerGradeResponse> {
   const started = Date.now();
 
+  // Never execute untrusted submissions unless kernel network isolation is confirmed.
+  // Some hosted containers deny unshare; failing closed is safer than running code on the host network.
+  if (!UNSHARE_NET_AVAILABLE) {
+    return {
+      passed: false,
+      passedCount: 0,
+      totalCount: 0,
+      results: [],
+      stdout: '',
+      stderr: '',
+      error: 'Secure server grading is unavailable on this host because network namespace isolation is not supported. Use the browser-based Python runner instead.',
+      executionMs: Date.now() - started,
+      timedOut: false,
+      runtime: 'server-python3',
+      assessmentLabel: 'Secure Grading Unavailable',
+      serverVerified: false,
+    };
+  }
+
   if (typeof req.code !== 'string' || req.code.length > MAX_CODE_CHARS) {
     return {
       passed: false,
