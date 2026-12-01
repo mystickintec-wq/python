@@ -227,27 +227,46 @@ describe('RBAC Matrix: Student vs Instructor vs Administrator', () => {
 });
 
 describe('Adversarial ("Dirty Dozen") & XP Anti-Cheat Security Invariants', () => {
-  it('prevents Student XP farming, duplicate rewards, arbitrary sourceKeys, and unbacked leaderboard increments', () => {
+  it('prevents Student XP farming, duplicate rewards, direct-API lastTxId replay, arbitrary sourceKeys, and unbacked leaderboard increments', () => {
     const lbBlock = extractCollectionBlock('leaderboard');
-    expect(getOperationRule(lbBlock, 'create')).toContain('incoming().totalXp == 0');
+    const lbCreate = getOperationRule(lbBlock, 'create');
+    expect(lbCreate).toContain('incoming().totalXp == 0');
+    expect(lbCreate).toContain('incoming().weeklyXp == 0');
+    expect(lbCreate).toContain('incoming().monthlyXp == 0');
+
     const lbUpdate = getOperationRule(lbBlock, 'update');
     expect(lbUpdate).toContain('incoming().totalXp >= existing().totalXp');
     expect(lbUpdate).toContain('(incoming().totalXp - existing().totalXp) <= 500');
-    // Leaderboard XP increment must atomically link to a newly created xpTransaction with exact matching delta
+    // Leaderboard XP increment must atomically link to a BRAND-NEW xpTransaction created in the same transaction (blocks ping-pong replay)
+    expect(lbUpdate).toContain('!exists(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId))');
     expect(lbUpdate).toContain('existsAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId))');
+    expect(lbUpdate).toContain(
+      'getAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId)).data.createdAt == request.time'
+    );
     expect(lbUpdate).toContain(
       '(incoming().totalXp - existing().totalXp) == getAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId)).data.amount'
     );
     expect(lbUpdate).toContain('(incoming().completedDaysCount - existing().completedDaysCount) <= 1');
+    expect(lbUpdate).toContain('incoming().currentStreak <= existing().currentStreak + 1');
     expect(lbUpdate).toContain('incoming().longestStreak >= existing().longestStreak');
+    expect(lbUpdate).toContain('incoming().longestStreak <= existing().longestStreak + 1');
+    expect(lbUpdate).toContain('incoming().weeklyXp <= incoming().totalXp');
+    expect(lbUpdate).toContain('incoming().monthlyXp <= incoming().totalXp');
 
-    // xpTransactions is strictly immutable, bounded 1..500 XP, enforces canonical sourceKey allowlist, and deterministic txId
+    // xpTransactions is strictly immutable, enforces canonical sourceKey allowlist, per-activity caps, and deterministic txId
     const txBlock = extractCollectionBlock('xpTransactions');
     expect(getOperationRule(txBlock, 'update')).toBe('false');
     expect(getOperationRule(txBlock, 'create')).toContain("txId == request.auth.uid + '_' + incoming().sourceKey");
     expect(rulesSource).toContain('function isValidXpSourceKey(key)');
+    expect(rulesSource).toContain('function maxXpForSourceKey(key)');
     expect(rulesSource).toContain('isValidXpSourceKey(data.sourceKey)');
-    expect(rulesSource).toContain('data.amount is number && data.amount > 0 && data.amount <= 500');
+    expect(rulesSource).toContain('data.amount <= maxXpForSourceKey(data.sourceKey)');
+
+    // publicCertificates student create is bound to the student's own issued certificate
+    const pubCertBlock = extractCollectionBlock('publicCertificates');
+    expect(getOperationRule(pubCertBlock, 'create')).toContain(
+      "get(/databases/$(database)/documents/certificates/$(request.auth.uid + '_python30')).data.certificateNumber == certNumber"
+    );
 
     // userProgress XP awarded flags are strictly monotonic (cannot flip true -> false)
     const progBlock = extractCollectionBlock('userProgress');

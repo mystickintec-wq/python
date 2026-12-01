@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { apiUrl } from '../lib/apiClient';
 import {
   getSuggestedQuestions,
   inferLearningLevel,
@@ -387,7 +388,7 @@ export const AiTutorWidget: React.FC = () => {
           currentStreak: myLeaderboard?.currentStreak ?? 0,
         };
 
-        const response = await fetch('/api/tutor/chat', {
+        const response = await fetch(apiUrl('/api/tutor/chat'), {
           method: 'POST',
           headers,
           body: JSON.stringify({

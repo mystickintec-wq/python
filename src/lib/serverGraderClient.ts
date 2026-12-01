@@ -1,4 +1,5 @@
 import { auth } from './firebase';
+import { apiUrl } from './apiClient';
 import type { ExerciseTierKey, UnitTestResult } from '../types';
 
 export type ServerAssessmentType = 'day-tier' | 'project' | 'capstone' | 'mastery' | 'practice';
@@ -36,7 +37,7 @@ export interface ServerHealthStatus {
 
 export async function checkServerGraderHealth(): Promise<ServerHealthStatus | null> {
   try {
-    const resp = await fetch('/api/health');
+    const resp = await fetch(apiUrl('/api/health'));
     if (!resp.ok) return null;
     return (await resp.json()) as ServerHealthStatus;
   } catch {
@@ -69,7 +70,7 @@ export async function runServerSideAssessment(params: {
 
   try {
     const idToken = await user.getIdToken();
-    const resp = await fetch('/api/grade/python', {
+    const resp = await fetch(apiUrl('/api/grade/python'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -141,7 +142,7 @@ export async function requestCertificateServerSeal(params: {
   }
   try {
     const idToken = await user.getIdToken();
-    const resp = await fetch('/api/certificates/sign', {
+    const resp = await fetch(apiUrl('/api/certificates/sign'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -181,7 +182,7 @@ export async function verifyCertificateServerSeal(params: {
   verificationHash: string;
 }): Promise<boolean> {
   try {
-    const resp = await fetch('/api/certificates/verify-signature', {
+    const resp = await fetch(apiUrl('/api/certificates/verify-signature'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
@@ -223,7 +224,7 @@ export async function requestVerifiedXpReceipt(params: {
   }
   try {
     const idToken = await user.getIdToken();
-    const resp = await fetch('/api/xp/verify-award', {
+    const resp = await fetch(apiUrl('/api/xp/verify-award'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -258,7 +259,7 @@ export async function requestVerifiedXpReceipt(params: {
 export function reportClientError(params: { view: string; code: string; message: string }): void {
   try {
     if (typeof fetch !== 'function') return;
-    void fetch('/api/telemetry/client-error', {
+    void fetch(apiUrl('/api/telemetry/client-error'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

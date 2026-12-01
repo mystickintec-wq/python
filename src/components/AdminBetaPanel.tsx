@@ -19,6 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { apiUrl } from '../lib/apiClient';
 import { db } from '../lib/firebase';
 import type { AccountType, BetaFeedbackRecord, XpTransaction } from '../types';
 
@@ -153,7 +154,7 @@ export const AdminBetaPanel: React.FC = () => {
       });
 
       const idToken = await firebaseUser.getIdToken();
-      const resp = await fetch('/api/admin/audit-xp', {
+      const resp = await fetch(apiUrl('/api/admin/audit-xp'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

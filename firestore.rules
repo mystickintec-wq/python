@@ -254,13 +254,30 @@ service cloud.firestore {
         && key.matches('^(day_([1-9]|[12][0-9]|30)_(lesson|challenge|quiz|tier1|tier2|tier3)|ach_[a-zA-Z0-9_\\-]+|streak_bonus_[a-zA-Z0-9_\\-]+|daily_sprint_[0-9]{4}-[0-9]{2}-[0-9]{2}|weekly_(consistency|builder)_[0-9]{4}-W[0-9]{2}|smart_exam_[a-zA-Z0-9_\\-]+|zero_(ex|quiz)_[a-zA-Z0-9_\\-]+|bmap_(ex|quiz)_[0-9]+|mastery_[a-zA-Z0-9_\\-]+|practice(_quiz)?_[a-zA-Z0-9_\\-]+|project_[a-zA-Z0-9_\\-]+)$');
     }
 
+    function maxXpForSourceKey(key) {
+      return key.matches('^day_[0-9]+_lesson$') ? 120
+        : key.matches('^day_[0-9]+_(challenge|tier1|tier2|tier3)$') ? 250
+        : key.matches('^day_[0-9]+_quiz$') ? 200
+        : key.matches('^zero_ex_.*$') ? 100
+        : key.matches('^zero_quiz_.*$') ? 60
+        : key.matches('^bmap_ex_.*$') ? 120
+        : key.matches('^bmap_quiz_.*$') ? 60
+        : key.matches('^mastery_.*$') ? 150
+        : key.matches('^practice(_quiz)?_.*$') ? 200
+        : key.matches('^project_.*$') ? 400
+        : key.matches('^smart_exam_.*$') ? 400
+        : key.matches('^daily_sprint_.*$') ? 60
+        : key.matches('^weekly_.*$') ? 180
+        : 500;
+    }
+
     function isValidXpTransaction(data) {
       return data.keys().hasAll(['userId', 'amount', 'reason', 'sourceKey', 'createdAt'])
         && data.keys().hasOnly(['userId', 'amount', 'reason', 'sourceKey', 'verificationHash', 'verifiedByServer', 'createdAt'])
         && isValidId(data.userId)
-        && data.amount is number && data.amount > 0 && data.amount <= 500
-        && isValidString(data.reason, 1, 240)
         && isValidXpSourceKey(data.sourceKey)
+        && data.amount is number && data.amount > 0 && data.amount <= 500 && data.amount <= maxXpForSourceKey(data.sourceKey)
+        && isValidString(data.reason, 1, 240)
         && (!('verificationHash' in data) || isValidString(data.verificationHash, 0, 128))
         && (!('verifiedByServer' in data) || data.verifiedByServer is bool)
         && data.createdAt is timestamp;
@@ -474,7 +491,13 @@ service cloud.firestore {
         && incoming().uid == userId
         && incoming().updatedAt == request.time
         && (
-          (isOwner(userId) && incoming().totalXp == 0 && incoming().completedDaysCount == 0 && incoming().currentStreak == 0 && incoming().longestStreak == 0) ||
+          (isOwner(userId)
+            && incoming().totalXp == 0
+            && (!('weeklyXp' in incoming()) || incoming().weeklyXp == 0)
+            && (!('monthlyXp' in incoming()) || incoming().monthlyXp == 0)
+            && incoming().completedDaysCount == 0
+            && incoming().currentStreak == 0
+            && incoming().longestStreak == 0) ||
           isAdmin()
         );
       allow update: if isSignedIn()
@@ -488,15 +511,35 @@ service cloud.firestore {
             && (incoming().totalXp - existing().totalXp) <= 500
             && incoming().completedDaysCount >= existing().completedDaysCount
             && (incoming().completedDaysCount - existing().completedDaysCount) <= 1
+            && incoming().currentStreak <= existing().currentStreak + 1
             && incoming().longestStreak >= existing().longestStreak
+            && incoming().longestStreak <= existing().longestStreak + 1
+            && (!('weeklyXp' in incoming()) || (
+              incoming().weeklyXp <= incoming().totalXp
+              && (!('weeklyXp' in existing()) || !('periodWeek' in existing()) || (
+                incoming().periodWeek == existing().periodWeek
+                  ? (incoming().weeklyXp - existing().weeklyXp) <= (incoming().totalXp - existing().totalXp)
+                  : incoming().weeklyXp <= (incoming().totalXp - existing().totalXp)
+              ))
+            ))
+            && (!('monthlyXp' in incoming()) || (
+              incoming().monthlyXp <= incoming().totalXp
+              && (!('monthlyXp' in existing()) || !('periodMonth' in existing()) || (
+                incoming().periodMonth == existing().periodMonth
+                  ? (incoming().monthlyXp - existing().monthlyXp) <= (incoming().totalXp - existing().totalXp)
+                  : incoming().monthlyXp <= (incoming().totalXp - existing().totalXp)
+              ))
+            ))
             && (
               incoming().totalXp == existing().totalXp ||
               (
                 ('lastTxId' in incoming())
                 && isValidId(incoming().lastTxId)
                 && (!('lastTxId' in existing()) || incoming().lastTxId != existing().lastTxId)
+                && !exists(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId))
                 && existsAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId))
                 && getAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId)).data.userId == request.auth.uid
+                && getAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId)).data.createdAt == request.time
                 && (incoming().totalXp - existing().totalXp) == getAfter(/databases/$(database)/documents/xpTransactions/$(incoming().lastTxId)).data.amount
               )
             )
@@ -772,7 +815,12 @@ service cloud.firestore {
         && isValidPublicCertificate(incoming())
         && incoming().certificateNumber == certNumber
         && incoming().status == 'valid'
-        && (incoming().userId == request.auth.uid || isAdmin())
+        && (
+          (incoming().userId == request.auth.uid
+            && exists(/databases/$(database)/documents/certificates/$(request.auth.uid + '_python30'))
+            && get(/databases/$(database)/documents/certificates/$(request.auth.uid + '_python30')).data.certificateNumber == certNumber) ||
+          isAdmin()
+        )
         && incoming().issuedAt == request.time;
       allow update: if isAdmin()
         && isValidId(certNumber)

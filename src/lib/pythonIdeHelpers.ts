@@ -143,6 +143,24 @@ export function explainPythonErrorForBeginners(errorText: string | null | undefi
   if (/AssertionError/i.test(errorText)) {
     return 'One of the automated checks got a different return value or output than expected. Compare your function return value (using `return`, not just `print`) with the test expectation.';
   }
+  if (/ModuleNotFoundError|ImportError/i.test(errorText)) {
+    return 'Python could not find that module or symbol. Check the spelling of the import name, and remember the browser sandbox includes the Python standard library (like math, random, json, datetime, collections) rather than external pip packages.';
+  }
+  if (/UnboundLocalError/i.test(errorText)) {
+    return 'A variable was read inside a function before it was assigned a local value. Initialize the variable before modifying it (e.g. `total = 0` before `total += x`) or pass it in as a function parameter.';
+  }
+  if (/FileNotFoundError/i.test(errorText)) {
+    return 'Python could not locate the file path you tried to open. Double-check the filename spelling, or create the file with `open("name.txt", "w")` before reading it back.';
+  }
+  if (/StopIteration/i.test(errorText)) {
+    return 'An iterator or generator reached its end and had no more items to return with `next()`. Use a `for` loop or pass a default fallback like `next(it, None)`.';
+  }
+  if (/OverflowError/i.test(errorText)) {
+    return 'A floating-point calculation produced a number too large for Python to represent. Check for accidental huge exponents or runaway multiplication inside a loop.';
+  }
+  if (/TimeoutError|timed out|execution time limit/i.test(errorText)) {
+    return 'Your program took too long to finish — usually caused by an infinite `while` loop whose condition never becomes False. Make sure your loop counter or exit condition updates on every pass.';
+  }
 
   return null;
 }

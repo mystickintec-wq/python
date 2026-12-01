@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { PythonEditor } from './PythonEditor';
 import { useApp } from '../context/AppContext';
+import { apiUrl } from '../lib/apiClient';
 import { inferLearningLevel, LEARNING_LEVEL_OPTIONS } from '../lib/tutorMarkdown';
 import type { PersonalizedLearningPlan } from '../lib/geminiTutor';
 
@@ -118,7 +119,7 @@ export const AiLearningCoachCard: React.FC = () => {
 
     try {
       const token = await firebaseUser.getIdToken();
-      const resp = await fetch('/api/tutor/recommendations', {
+      const resp = await fetch(apiUrl('/api/tutor/recommendations'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

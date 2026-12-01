@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { PythonEditor } from './PythonEditor';
 import { useApp } from '../context/AppContext';
+import { apiUrl } from '../lib/apiClient';
 import type {
   GradedExamResult,
   PublicExamDetail,
@@ -97,7 +98,7 @@ export const SmartExamCenter: React.FC = () => {
   useEffect(() => {
     let active = true;
     setLoadingCatalog(true);
-    fetch('/api/exams/catalog')
+    fetch(apiUrl('/api/exams/catalog'))
       .then(async (r) => {
         const data = (await r.json()) as { exams?: PublicExamSummary[]; error?: string };
         if (!r.ok || !Array.isArray(data.exams)) {
@@ -144,7 +145,7 @@ export const SmartExamCenter: React.FC = () => {
         ? Math.max(1, Math.round((Date.now() - startedAtMs) / 1000))
         : 0;
 
-      const resp = await fetch(`/api/exams/${encodeURIComponent(activeExam.id)}/submit`, {
+      const resp = await fetch(apiUrl(`/api/exams/${encodeURIComponent(activeExam.id)}/submit`), {
         method: 'POST',
         headers,
         body: JSON.stringify({ answers, durationSeconds }),
@@ -215,7 +216,7 @@ export const SmartExamCenter: React.FC = () => {
     setSubmitError(null);
     setGradedResult(null);
     try {
-      const resp = await fetch(`/api/exams/${encodeURIComponent(examId)}`);
+      const resp = await fetch(apiUrl(`/api/exams/${encodeURIComponent(examId)}`));
       const detail = (await resp.json()) as PublicExamDetail & { error?: string };
       if (!resp.ok || !Array.isArray(detail.questions)) {
         throw new Error(detail.error || 'Could not start examination.');
@@ -334,6 +335,11 @@ export const SmartExamCenter: React.FC = () => {
                   Required: {gradedResult.passingScore}%
                   {gradedResult.passed && ` · +${gradedResult.xpAwarded} XP`}
                 </p>
+                {gradedResult.edgeGradingNote && (
+                  <p className="text-xs text-slate-600 dark:text-slate-400 pt-1">
+                    {gradedResult.edgeGradingNote}
+                  </p>
+                )}
               </div>
               <button
                 type="button"

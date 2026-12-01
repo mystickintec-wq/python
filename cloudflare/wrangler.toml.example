@@ -1,0 +1,28 @@
+# CODE QUEST — Cloudflare Workers Free-Tier Configuration Template
+# Copy to cloudflare/wrangler.toml before deploying (cloudflare/wrangler.toml is gitignored).
+#
+# FREE-TIER GUARDRAIL:
+# - Designed to operate within Cloudflare Workers Free Plan limits (currently 100,000 req/day).
+# - Free-tier limits and provider policies can change; exceeding daily/CPU limits will cause
+#   requests to fail with 429/5xx rather than silently billing you when no payment method is attached.
+# - Do NOT add paid bindings (kv_namespaces, durable_objects, r2_buckets, queues, d1_databases)
+#   or switch to Workers Paid unless you explicitly decide to pay for higher quotas.
+
+name = "code-quest-api"
+main = "worker.ts"
+compatibility_date = "2026-01-15"
+workers_dev = true
+
+# Public non-secret configuration variables
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0924729560"
+BOOTSTRAP_ADMIN_EMAIL = "mystickintec@gmail.com"
+# Strictly list ONLY your production frontend origins (never "*" and never localhost in production).
+# If you add a custom domain later, append it here separated by a comma.
+ALLOWED_ORIGINS = "https://gen-lang-client-0924729560.web.app,https://gen-lang-client-0924729560.firebaseapp.com"
+
+# Required encrypted secrets (set via CLI — NEVER commit secrets into wrangler.toml):
+#   npx wrangler secret put GEMINI_API_KEY
+#   npx wrangler secret put ASSESSMENT_SIGNING_SECRET
+# Optional during secret rotation so previously issued certificates & XP receipts stay valid:
+#   npx wrangler secret put ASSESSMENT_SIGNING_PREVIOUS_SECRETS

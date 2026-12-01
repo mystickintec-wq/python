@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { apiUrl } from '../lib/apiClient';
 
 interface TelemetryErrorLog {
   timestamp: string;
@@ -73,7 +74,7 @@ export const AdminTelemetryCard: React.FC = () => {
     setError(null);
     try {
       const idToken = await firebaseUser.getIdToken();
-      const resp = await fetch('/api/admin/telemetry', {
+      const resp = await fetch(apiUrl('/api/admin/telemetry'), {
         headers: {
           Authorization: `Bearer ${idToken}`,
         },

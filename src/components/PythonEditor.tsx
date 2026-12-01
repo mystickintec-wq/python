@@ -25,6 +25,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { apiUrl, fetchRuntimeCapabilities } from '../lib/apiClient';
 import { loadCodeDraft, saveCodeDraft } from '../lib/gamification';
 import {
   applyPythonCompletion,
@@ -244,9 +245,23 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
   const [validationResult, setValidationResult] = useState<ChallengeValidationResult | null>(null);
   const [unitResult, setUnitResult] = useState<UnitTestSuiteResult | null>(null);
   const [serverProof, setServerProof] = useState<{ signature: string; verifiedAt: string } | null>(null);
+  const [serverGradingAvailable, setServerGradingAvailable] = useState<boolean>(true);
 
   const cloudSaveTimer = useRef<number | null>(null);
   const localStorageKey = draftScopeKey ? `cq_draft_${draftScopeKey}` : null;
+
+  useEffect(() => {
+    if (!serverAssessment) return;
+    let active = true;
+    void fetchRuntimeCapabilities().then((caps) => {
+      if (active) {
+        setServerGradingAvailable(caps.online && caps.serverGradingEnabled);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [serverAssessment]);
 
   useEffect(() => {
     return pythonSandbox.subscribeStatus((st, detail) => {
@@ -459,7 +474,7 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
         }
       }
       const level = inferLevelFromCompletedDays(myLeaderboard?.completedDaysCount ?? 0);
-      const resp = await fetch('/api/tutor/review-code', {
+      const resp = await fetch(apiUrl('/api/tutor/review-code'), {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -779,7 +794,7 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
             </button>
           )}
 
-          {serverAssessment && (
+          {serverAssessment && serverGradingAvailable && (
             <button
               type="button"
               onClick={() => void handleServerVerify()}
@@ -794,6 +809,15 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
               )}
               Server Verify
             </button>
+          )}
+          {serverAssessment && !serverGradingAvailable && (
+            <span
+              title="Server-side Python subprocess verification is disabled on this free edge deployment. Tests run locally in your browser via Pyodide WebAssembly."
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300 text-[11px] font-mono flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Terminal className="w-3 h-3 text-[#5FFFA8]" />
+              Browser Pyodide Mode
+            </span>
           )}
         </div>
       </div>

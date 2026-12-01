@@ -279,12 +279,34 @@ async function startServer() {
   app.set('trust proxy', 1);
 
   // Defense-in-depth HTTP security headers (iframe-compatible: omits X-Frame-Options)
+  const configuredCorsOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (req.path.startsWith('/api/')) {
       res.setHeader('Cache-Control', 'no-store');
+      const origin = String(req.headers.origin || '').trim().replace(/\/+$/, '');
+      if (origin && configuredCorsOrigins.length > 0) {
+        res.setHeader('Vary', 'Origin');
+        if (configuredCorsOrigins.includes(origin)) {
+          res.setHeader('Access-Control-Allow-Origin', origin);
+          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+          res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+          res.setHeader('Access-Control-Max-Age', '600');
+          if (req.method === 'OPTIONS') {
+            res.status(204).end();
+            return;
+          }
+        } else {
+          res.status(403).json({ error: 'Origin not allowed by CORS policy.' });
+          return;
+        }
+      }
     }
     next();
   });
@@ -297,6 +319,7 @@ async function startServer() {
       status: 'ok',
       runtime: 'python3-sandbox',
       serverGradingEnabled: true,
+      examCodeGradingSupported: true,
       networkNamespaceIsolated: isNetworkNamespaceIsolated(),
       firebaseProjectConfigured: Boolean(FIREBASE_PROJECT_ID),
       persistentSigningSecretConfigured: isPersistentSigningSecretConfigured(),

@@ -665,7 +665,7 @@ export async function saveCodeDraft(uid: string, scopeKey: string, code: string)
     await setDoc(doc(db, 'codeDrafts', draftId), {
       userId: uid,
       scopeKey: cleanScope,
-      code: code.slice(0, 25000),
+      code: code.slice(0, 20000),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

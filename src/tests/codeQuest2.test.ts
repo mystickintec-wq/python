@@ -200,6 +200,10 @@ describe('Python IDE Helper Utilities', () => {
     expect(explainPythonErrorForBeginners('IndentationError: expected an indented block')).toContain('4 spaces');
     expect(explainPythonErrorForBeginners('NameError: name "totl" is not defined')).toContain('spelling');
     expect(explainPythonErrorForBeginners('ZeroDivisionError: division by zero')).toContain('divisor != 0');
+    expect(explainPythonErrorForBeginners("ModuleNotFoundError: No module named 'pandas'")).toContain('standard library');
+    expect(explainPythonErrorForBeginners("UnboundLocalError: cannot access local variable 'count'")).toContain('Initialize');
+    expect(explainPythonErrorForBeginners("FileNotFoundError: [Errno 2] No such file: 'notes.txt'")).toContain('open(');
+    expect(explainPythonErrorForBeginners('Execution timed out after 4500ms')).toContain('infinite `while` loop');
     expect(explainPythonErrorForBeginners('Everything succeeded')).toBeNull();
   });
 
