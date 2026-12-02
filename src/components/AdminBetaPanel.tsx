@@ -19,18 +19,9 @@ import {
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiUrl } from '../lib/apiClient';
 import { db } from '../lib/firebase';
+import { runXpLedgerAudit, type XpAuditReport } from '../lib/xpAuditClient';
 import type { AccountType, BetaFeedbackRecord, XpTransaction } from '../types';
-
-interface XpAuditResult {
-  auditedCount: number;
-  verifiedCount: number;
-  unverifiedCount: number;
-  duplicateCount: number;
-  anomalyCount: number;
-  anomalies: { id: string; userId: string; sourceKey: string; amount: number; issues: string[] }[];
-}
 
 function generateRandomBetaCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -74,7 +65,7 @@ export const AdminBetaPanel: React.FC = () => {
 
   // XP integrity audit state
   const [auditingXp, setAuditingXp] = useState(false);
-  const [xpAuditResult, setXpAuditResult] = useState<XpAuditResult | null>(null);
+  const [xpAuditResult, setXpAuditResult] = useState<XpAuditReport | null>(null);
   const [xpAuditError, setXpAuditError] = useState<string | null>(null);
   const [feedbackNotes, setFeedbackNotes] = useState<Record<string, string>>({});
 
@@ -154,29 +145,15 @@ export const AdminBetaPanel: React.FC = () => {
       });
 
       const idToken = await firebaseUser.getIdToken();
-      const resp = await fetch(apiUrl('/api/admin/audit-xp'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ transactions }),
-      });
-
-      if (!resp.ok) {
-        const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || `XP audit request failed (${resp.status}).`);
-      }
-
-      const result = (await resp.json()) as XpAuditResult;
+      const result = await runXpLedgerAudit({ transactions, idToken });
       setXpAuditResult(result);
       notify(
-        'XP Integrity Audit Complete',
+        result.auditMode === 'server-hmac' ? 'Server XP Integrity Audit Complete' : 'Structural XP Audit Complete',
         `Audited ${result.auditedCount} transactions: ${result.anomalyCount} anomalies detected.`,
         result.anomalyCount > 0 ? 'error' : 'success'
       );
     } catch (err) {
-      setXpAuditError(err instanceof Error ? err.message : 'Unable to run server XP integrity audit.');
+      setXpAuditError(err instanceof Error ? err.message : 'Unable to run XP integrity audit.');
     } finally {
       setAuditingXp(false);
     }
@@ -478,6 +455,11 @@ export const AdminBetaPanel: React.FC = () => {
                 <p className="font-mono text-lg font-bold text-rose-500">{xpAuditResult.anomalyCount}</p>
               </div>
             </div>
+            {xpAuditResult.note && (
+              <p className="text-xs text-amber-800 dark:text-[#E4BA5E] p-2.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/50">
+                {xpAuditResult.note}
+              </p>
+            )}
             {xpAuditResult.anomalies.length === 0 ? (
               <p className="text-xs text-emerald-700 dark:text-[#5FFFA8] flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4" /> Zero XP cap violations, invalid sourceKeys, or forged receipts detected.

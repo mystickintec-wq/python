@@ -4,6 +4,7 @@ import { BRAND_LOGO_URL, CAPSTONE_STARTER_CODE } from '../data/curriculum';
 import { useApp } from '../context/AppContext';
 import { PythonEditor } from '../components/PythonEditor';
 import { downloadCertificatePdf } from '../lib/certificatePdf';
+import { fetchRuntimeCapabilities } from '../lib/apiClient';
 import type { CapstoneProofPayload } from '../lib/serverGraderClient';
 
 export const CapstoneView: React.FC = () => {
@@ -29,6 +30,17 @@ export const CapstoneView: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [issuingCert, setIssuingCert] = useState(false);
   const [capstoneProof, setCapstoneProof] = useState<CapstoneProofPayload | null>(null);
+  const [signingBackendOnline, setSigningBackendOnline] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchRuntimeCapabilities().then((caps) => {
+      if (active) setSigningBackendOnline(caps.online);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (finalProject) {
@@ -260,9 +272,11 @@ export const CapstoneView: React.FC = () => {
             <p className="text-sm text-slate-600 dark:text-slate-400">
               {certificate
                 ? 'Your official certificate is verified and ready to print or save as PDF.'
-                : isEligibleForCert
-                ? 'Congratulations! You are eligible to claim your verified completion certificate.'
-                : `Submit your Capstone Project above or complete all 30 Days (${completedDays}/30 done) to issue your certificate.`}
+                : signingBackendOnline === false
+                  ? 'Running in Firebase Spark Frontend Mode: your Capstone code runs in Pyodide and saves to Firestore, while cryptographically HMAC-sealed official certificate issuance requires connecting the optional signing backend.'
+                  : isEligibleForCert
+                    ? 'Congratulations! You are eligible to claim your verified completion certificate.'
+                    : `Submit your Capstone Project above or complete all 30 Days (${completedDays}/30 done) to issue your certificate.`}
             </p>
           </div>
 

@@ -1,5 +1,8 @@
+export type RuntimeMode = 'express-server' | 'edge-worker' | 'frontend-spark';
+
 export interface RuntimeCapabilities {
   online: boolean;
+  mode: RuntimeMode;
   runtime: string;
   serverGradingEnabled: boolean;
   geminiTutorEnabled: boolean;
@@ -17,8 +20,8 @@ let inFlightCapabilities: Promise<RuntimeCapabilities> | null = null;
 
 /**
  * Returns the configured API origin for split-hosting deployments
- * (e.g. Firebase Hosting frontend + Cloudflare Workers API).
- * Returns an empty string for same-origin Express / AI Studio deployments.
+ * (e.g. Firebase Hosting frontend + optional Cloudflare Workers / Express API).
+ * Returns an empty string for same-origin Express or pure Firebase Hosting Spark deployments.
  */
 export function getApiBaseUrl(override?: string): string {
   const raw =
@@ -48,6 +51,7 @@ export function apiUrl(path: string, baseOverride?: string): string {
 function buildOfflineCapabilities(): RuntimeCapabilities {
   return {
     online: false,
+    mode: 'frontend-spark',
     runtime: 'offline',
     serverGradingEnabled: false,
     geminiTutorEnabled: false,
@@ -60,8 +64,15 @@ function buildOfflineCapabilities(): RuntimeCapabilities {
 }
 
 /**
+ * Returns the most recently cached runtime capabilities without triggering a network request.
+ */
+export function getCachedRuntimeCapabilities(): RuntimeCapabilities | null {
+  return cachedCapabilities;
+}
+
+/**
  * Probes `/api/health` (cached for 60s and deduplicated across components) so the UI
- * accurately reflects which backend capabilities are available on the current host.
+ * accurately distinguishes Express server, optional Edge Worker, and pure Firebase Hosting Spark mode.
  */
 export async function fetchRuntimeCapabilities(options?: {
   force?: boolean;
@@ -90,6 +101,11 @@ export async function fetchRuntimeCapabilities(options?: {
       if (!resp.ok) {
         return buildOfflineCapabilities();
       }
+      const contentType = resp.headers?.get?.('content-type') || '';
+      if (contentType && !contentType.toLowerCase().includes('application/json')) {
+        // Static SPA host returned HTML instead of JSON API response
+        return buildOfflineCapabilities();
+      }
       const data = (await resp.json().catch(() => null)) as {
         status?: string;
         runtime?: string;
@@ -105,10 +121,19 @@ export async function fetchRuntimeCapabilities(options?: {
         return buildOfflineCapabilities();
       }
 
+      const runtime = typeof data.runtime === 'string' ? data.runtime : 'unknown';
       const serverGradingEnabled = Boolean(data.serverGradingEnabled);
+      const mode: RuntimeMode =
+        runtime === 'cloudflare-worker-edge'
+          ? 'edge-worker'
+          : serverGradingEnabled
+            ? 'express-server'
+            : 'edge-worker';
+
       return {
         online: true,
-        runtime: typeof data.runtime === 'string' ? data.runtime : 'unknown',
+        mode,
+        runtime,
         serverGradingEnabled,
         geminiTutorEnabled: Boolean(data.geminiTutorEnabled),
         smartExamsAvailable: typeof data.smartExamsAvailable === 'number' ? data.smartExamsAvailable : 0,

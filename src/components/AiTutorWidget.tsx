@@ -15,7 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiUrl } from '../lib/apiClient';
+import { sendTutorChat } from '../lib/aiService';
 import {
   getSuggestedQuestions,
   inferLearningLevel,
@@ -368,13 +368,9 @@ export const AiTutorWidget: React.FC = () => {
       setSending(true);
 
       try {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-        };
-
+        let idToken: string | null = null;
         if (firebaseUser) {
-          const idToken = await firebaseUser.getIdToken();
-          headers.Authorization = `Bearer ${idToken}`;
+          idToken = await firebaseUser.getIdToken();
         }
 
         // Send strictly anonymous learning context — never email, name, uid, or personal data
@@ -388,30 +384,14 @@ export const AiTutorWidget: React.FC = () => {
           currentStreak: myLeaderboard?.currentStreak ?? 0,
         };
 
-        const response = await fetch(apiUrl('/api/tutor/chat'), {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            message: trimmed,
-            level,
-            mode: speedMode,
-            history: historyPayload,
-            context: learningContext,
-          }),
+        const payload = await sendTutorChat({
+          message: trimmed,
+          level,
+          mode: speedMode,
+          history: historyPayload,
+          context: learningContext,
+          idToken,
         });
-
-        const payload = (await response.json().catch(() => ({}))) as {
-          reply?: string;
-          model?: string;
-          error?: string;
-          code?: string;
-        };
-
-        if (!response.ok || !payload.reply) {
-          throw new Error(
-            payload.error || 'The AI Tutor could not answer right now. Please try again in a moment.'
-          );
-        }
 
         const assistantMessage: TutorChatMessage = {
           id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,

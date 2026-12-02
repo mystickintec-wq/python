@@ -9,7 +9,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiUrl } from '../lib/apiClient';
+import { apiUrl, fetchRuntimeCapabilities } from '../lib/apiClient';
+import { getLocalClientErrors, type LocalClientErrorEntry } from '../lib/serverGraderClient';
 
 interface TelemetryErrorLog {
   timestamp: string;
@@ -65,6 +66,8 @@ function formatUptime(seconds: number): string {
 export const AdminTelemetryCard: React.FC = () => {
   const { firebaseUser, isAdmin } = useApp();
   const [data, setData] = useState<AdminTelemetryPayload | null>(null);
+  const [frontendOnlyMode, setFrontendOnlyMode] = useState(false);
+  const [localErrors, setLocalErrors] = useState<LocalClientErrorEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,7 +75,15 @@ export const AdminTelemetryCard: React.FC = () => {
     if (!firebaseUser || !isAdmin) return;
     setLoading(true);
     setError(null);
+    setLocalErrors(getLocalClientErrors());
     try {
+      const caps = await fetchRuntimeCapabilities({ force: true });
+      if (!caps.online) {
+        setFrontendOnlyMode(true);
+        setData(null);
+        return;
+      }
+      setFrontendOnlyMode(false);
       const idToken = await firebaseUser.getIdToken();
       const resp = await fetch(apiUrl('/api/admin/telemetry'), {
         headers: {
@@ -130,6 +141,81 @@ export const AdminTelemetryCard: React.FC = () => {
         <div className="p-3.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {frontendOnlyMode && !data && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#071022] flex items-center justify-between">
+              <div>
+                <p className="text-slate-500">Deployment Mode</p>
+                <p className="font-semibold text-[#0A1931] dark:text-white mt-0.5">
+                  Firebase Hosting (Spark)
+                </p>
+              </div>
+              <CheckCircle2 className="w-4 h-4 text-[#10B981]" />
+            </div>
+            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#071022] flex items-center justify-between">
+              <div>
+                <p className="text-slate-500">Gemini AI Adapter</p>
+                <p className="font-semibold text-[#0A1931] dark:text-white mt-0.5">
+                  Firebase AI Logic (Spark)
+                </p>
+              </div>
+              <Sparkles className="w-4 h-4 text-[#10B981]" />
+            </div>
+            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#071022] flex items-center justify-between">
+              <div>
+                <p className="text-slate-500">Python Execution</p>
+                <p className="font-semibold text-[#0A1931] dark:text-white mt-0.5">
+                  Browser Pyodide Worker
+                </p>
+              </div>
+              <ShieldCheck className="w-4 h-4 text-[#10B981]" />
+            </div>
+            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#071022] flex items-center justify-between">
+              <div>
+                <p className="text-slate-500">Optional Backend API</p>
+                <p className="font-semibold text-amber-600 dark:text-[#E4BA5E] mt-0.5">
+                  Not Attached (Optional)
+                </p>
+              </div>
+              <Cpu className="w-4 h-4 text-[#D4A84B]" />
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            Running in Frontend-First Spark Mode. Live server uptime, rate-limit buckets, and cryptographic HMAC certificate sealing require connecting the optional Express or Cloudflare Worker backend.
+          </p>
+
+          <div className="space-y-2">
+            <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Local Browser Runtime Errors ({localErrors.length})
+            </p>
+            {localErrors.length === 0 ? (
+              <p className="text-xs text-slate-500 p-3 rounded-lg bg-slate-50 dark:bg-[#071022] border border-slate-200 dark:border-slate-800">
+                No browser runtime errors recorded in this admin session.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {localErrors.map((errItem, idx) => (
+                  <div
+                    key={`${errItem.timestamp}-${idx}`}
+                    className="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/50 text-xs font-mono space-y-0.5"
+                  >
+                    <div className="flex items-center justify-between text-amber-800 dark:text-[#E4BA5E]">
+                      <span>
+                        {errItem.source} · {errItem.view}
+                      </span>
+                      <span className="text-slate-500">{new Date(errItem.timestamp).toLocaleTimeString()}</span>
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-300 truncate">{errItem.message}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

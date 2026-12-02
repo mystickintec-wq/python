@@ -25,7 +25,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiUrl, fetchRuntimeCapabilities } from '../lib/apiClient';
+import { requestAiCodeReview } from '../lib/aiService';
+import { fetchRuntimeCapabilities } from '../lib/apiClient';
 import { loadCodeDraft, saveCodeDraft } from '../lib/gamification';
 import {
   applyPythonCompletion,
@@ -464,30 +465,22 @@ export const PythonEditor: React.FC<PythonEditorProps> = ({
     setReviewLoading(true);
     setReviewError(null);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      let idToken: string | null = null;
       if (firebaseUser) {
         try {
-          const idToken = await firebaseUser.getIdToken();
-          headers.Authorization = `Bearer ${idToken}`;
+          idToken = await firebaseUser.getIdToken();
         } catch {
           // Proceed as guest if token refresh fails
         }
       }
       const level = inferLevelFromCompletedDays(myLeaderboard?.completedDaysCount ?? 0);
-      const resp = await fetch(apiUrl('/api/tutor/review-code'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          code,
-          level,
-          goal: title,
-          lastError: activeErrorText || undefined,
-        }),
+      const data = await requestAiCodeReview({
+        code,
+        level,
+        goal: title,
+        lastError: activeErrorText || undefined,
+        idToken,
       });
-      const data = (await resp.json().catch(() => ({}))) as AiCodeReviewData & { error?: string };
-      if (!resp.ok) {
-        throw new Error(data.error || `AI Code Review unavailable (${resp.status}).`);
-      }
       setCodeReview(data);
     } catch (err) {
       setReviewError(err instanceof Error ? err.message : 'Unable to run AI Code Review right now.');

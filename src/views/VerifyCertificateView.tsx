@@ -3,7 +3,10 @@ import { Award, CheckCircle2, Loader2, Printer, Search, ShieldAlert, ShieldCheck
 import { BRAND_LOGO_URL } from '../data/curriculum';
 import { useApp } from '../context/AppContext';
 import { verifyPublicCertificate } from '../lib/gamification';
-import { verifyCertificateServerSeal } from '../lib/serverGraderClient';
+import {
+  verifyCertificateSealStatus,
+  type CertificateSealCheckStatus,
+} from '../lib/serverGraderClient';
 import type { PublicCertificateRecord } from '../types';
 
 export const VerifyCertificateView: React.FC = () => {
@@ -12,24 +15,24 @@ export const VerifyCertificateView: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [record, setRecord] = useState<PublicCertificateRecord | null>(null);
-  const [sealVerified, setSealVerified] = useState<boolean | null>(null);
+  const [sealStatus, setSealStatus] = useState<CertificateSealCheckStatus | null>(null);
 
   const runLookup = async (code: string) => {
     const clean = code.trim();
     if (!clean) return;
     setLoading(true);
     setSearched(true);
-    setSealVerified(null);
+    setSealStatus(null);
     const result = await verifyPublicCertificate(clean);
     setRecord(result);
     if (result?.verificationHash) {
-      const validSeal = await verifyCertificateServerSeal({
+      const status = await verifyCertificateSealStatus({
         certificateNumber: result.certificateNumber,
         studentName: result.studentName,
         courseTitle: result.courseTitle,
         verificationHash: result.verificationHash,
       });
-      setSealVerified(validSeal);
+      setSealStatus(status);
     }
     setLoading(false);
   };
@@ -109,7 +112,7 @@ export const VerifyCertificateView: React.FC = () => {
                 className={`no-print rounded-xl border p-4 flex flex-wrap items-center justify-between gap-4 ${
                   record.status !== 'valid'
                     ? 'border-rose-500/60 bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300'
-                    : sealVerified === true
+                    : sealStatus === 'verified'
                     ? 'border-emerald-500/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-[#5FFFA8]'
                     : 'border-amber-500/60 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300'
                 }`}
@@ -120,10 +123,15 @@ export const VerifyCertificateView: React.FC = () => {
                       <ShieldAlert className="w-5 h-5 shrink-0" />
                       This certificate has been revoked by an administrator.
                     </>
-                  ) : sealVerified === true ? (
+                  ) : sealStatus === 'verified' ? (
                     <>
                       <CheckCircle2 className="w-5 h-5 shrink-0" />
                       Verified Authentic Certificate · Server Cryptographic Seal Confirmed
+                    </>
+                  ) : sealStatus === 'backend-unavailable' ? (
+                    <>
+                      <CheckCircle2 className="w-5 h-5 shrink-0" />
+                      Public Registry Record Found (Status: Valid) — Cryptographic HMAC seal verification requires the optional signing backend.
                     </>
                   ) : (
                     <>
@@ -133,7 +141,7 @@ export const VerifyCertificateView: React.FC = () => {
                   )}
                 </div>
 
-                {record.status === 'valid' && sealVerified === true && (
+                {record.status === 'valid' && (sealStatus === 'verified' || sealStatus === 'backend-unavailable') && (
                   <button
                     type="button"
                     onClick={() => window.print()}
@@ -190,10 +198,12 @@ export const VerifyCertificateView: React.FC = () => {
                   </div>
                   <div>
                     <span className="block text-slate-500 uppercase">Server Seal</span>
-                    <span className={sealVerified === true ? 'text-[#5FFFA8] font-semibold' : 'text-amber-400 font-semibold'}>
-                      {sealVerified === true && record.verificationHash
+                    <span className={sealStatus === 'verified' ? 'text-[#5FFFA8] font-semibold' : 'text-amber-400 font-semibold'}>
+                      {sealStatus === 'verified' && record.verificationHash
                         ? `HMAC Verified (${record.verificationHash.slice(0, 10)}…)`
-                        : 'Unverified / Missing Seal'}
+                        : sealStatus === 'backend-unavailable' && record.verificationHash
+                          ? `Seal Present (${record.verificationHash.slice(0, 10)}…) · Needs Signing API`
+                          : 'Unverified / Missing Seal'}
                     </span>
                   </div>
                 </div>

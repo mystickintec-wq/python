@@ -213,11 +213,13 @@ export const AdminOperationsPanel: React.FC = () => {
       },
       {
         id: 'server_grader',
-        label: 'Verify trusted server-side Python grading & certificate seal service',
+        label: 'Verify Python grading & optional server seal service',
         autoStatus: serverHealth?.serverGradingEnabled ? 'pass' : 'warn',
         detail: serverHealth?.serverGradingEnabled
-          ? `Online (${serverHealth.runtime}) · HMAC sealing active`
-          : 'Checking /api/health endpoint...',
+          ? `Online (${serverHealth.runtime}) · Trusted server grading & HMAC sealing active`
+          : checkingHealth
+            ? 'Checking optional backend /api/health endpoint...'
+            : 'Frontend-First Spark Mode — Browser Pyodide grading active (optional Express/Worker backend not attached).',
       },
       {
         id: 'numpy_pandas',

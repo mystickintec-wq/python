@@ -12,26 +12,12 @@ import {
 } from 'lucide-react';
 import { PythonEditor } from './PythonEditor';
 import { useApp } from '../context/AppContext';
-import { apiUrl } from '../lib/apiClient';
-import { inferLearningLevel, LEARNING_LEVEL_OPTIONS } from '../lib/tutorMarkdown';
-import type { PersonalizedLearningPlan } from '../lib/geminiTutor';
-
-function getLast7Days(): { dateKey: string; label: string }[] {
-  const days: { dateKey: string; label: string }[] = [];
-  const now = new Date();
-  for (let i = 6; i >= 0; i -= 1) {
-    const d = new Date(now);
-    d.setDate(now.getDate() - i);
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    days.push({
-      dateKey: `${yyyy}-${mm}-${dd}`,
-      label: d.toLocaleDateString('en-US', { weekday: 'short' }),
-    });
-  }
-  return days;
-}
+import { requestAiLearningPlan } from '../lib/aiService';
+import {
+  buildLocalRuleBasedLearningPlan,
+  computeLearnerAnalytics,
+  type LearningCoachPlan,
+} from '../lib/learningCoachService';
 
 export const AiLearningCoachCard: React.FC = () => {
   const {
@@ -47,70 +33,32 @@ export const AiLearningCoachCard: React.FC = () => {
     setActiveView,
   } = useApp();
 
-  const [plan, setPlan] = useState<PersonalizedLearningPlan | null>(null);
+  const [plan, setPlan] = useState<LearningCoachPlan | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showRevisionEditor, setShowRevisionEditor] = useState(false);
 
-  const analytics = useMemo(() => {
-    const completedDaysCount = Object.values(progressMap).filter((p) => p.status === 'completed').length;
-    const remainingLessons = Math.max(0, 30 - completedDaysCount);
-    const totalXp = myLeaderboard?.totalXp ?? 0;
-    const level = inferLearningLevel(completedDaysCount, totalXp);
-    const levelLabel = LEARNING_LEVEL_OPTIONS.find((o) => o.value === level)?.label || 'Beginner';
-
-    const avgQuizScore =
-      quizAttempts.length > 0
-        ? Math.round(quizAttempts.reduce((sum, q) => sum + (q.score || 0), 0) / quizAttempts.length)
-        : null;
-
-    const passedCoding = codingSubmissions.filter((s) => s.executionStatus === 'passed').length;
-    const codingPassRate =
-      codingSubmissions.length > 0
-        ? Math.round((passedCoding / codingSubmissions.length) * 100)
-        : null;
-
-    // Identify struggling topics from failed quizzes & coding submissions
-    const dayTitleMap = new Map(curriculum.map((d) => [d.dayNumber, d.title]));
-    const weakSet = new Set<string>();
-    const strongSet = new Set<string>();
-
-    for (const q of quizAttempts) {
-      const title = dayTitleMap.get(q.dayNumber) || `Day ${q.dayNumber}`;
-      if (!q.passed || q.score < 75) weakSet.add(title);
-      else strongSet.add(title);
-    }
-    for (const sub of codingSubmissions) {
-      const title = dayTitleMap.get(sub.dayNumber) || sub.exerciseTitle;
-      if (sub.executionStatus !== 'passed') weakSet.add(title);
-      else strongSet.add(title);
-    }
-
-    const activityByDate = new Map(dailyActivities.map((a) => [a.activityDate, a.xpEarned || 0]));
-    const weeklySeries = getLast7Days().map((d) => ({
-      ...d,
-      xp: activityByDate.get(d.dateKey) || 0,
-    }));
-    const weeklyTotalXp = weeklySeries.reduce((sum, d) => sum + d.xp, 0);
-    const maxDayXp = Math.max(50, ...weeklySeries.map((d) => d.xp));
-
-    return {
-      completedDaysCount,
-      remainingLessons,
-      level,
-      levelLabel,
-      avgQuizScore,
-      codingPassRate,
-      strugglingTopics: Array.from(weakSet).slice(0, 6),
-      recentPassedTopics: Array.from(strongSet).slice(0, 6),
-      completedProjectCount: Object.values(projectProgressMap).filter(
-        (p) => p.status === 'submitted' || p.status === 'approved'
-      ).length,
-      weeklySeries,
-      weeklyTotalXp,
-      maxDayXp,
-    };
-  }, [curriculum, progressMap, projectProgressMap, quizAttempts, codingSubmissions, dailyActivities, myLeaderboard?.totalXp]);
+  const analytics = useMemo(
+    () =>
+      computeLearnerAnalytics({
+        curriculum,
+        progressMap,
+        projectProgressMap,
+        quizAttempts,
+        codingSubmissions,
+        dailyActivities,
+        totalXp: myLeaderboard?.totalXp ?? 0,
+      }),
+    [
+      curriculum,
+      progressMap,
+      projectProgressMap,
+      quizAttempts,
+      codingSubmissions,
+      dailyActivities,
+      myLeaderboard?.totalXp,
+    ]
+  );
 
   const handleGeneratePlan = async () => {
     if (!firebaseUser || loading) return;
@@ -119,33 +67,29 @@ export const AiLearningCoachCard: React.FC = () => {
 
     try {
       const token = await firebaseUser.getIdToken();
-      const resp = await fetch(apiUrl('/api/tutor/recommendations'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          level: analytics.level,
-          completedDaysCount: analytics.completedDaysCount,
-          currentStreak: myLeaderboard?.currentStreak ?? 0,
-          averageQuizScore: analytics.avgQuizScore,
-          codingPassRate: analytics.codingPassRate,
-          strugglingTopics: analytics.strugglingTopics,
-          recentPassedTopics: analytics.recentPassedTopics,
-          completedProjectCount: analytics.completedProjectCount,
-        }),
+      const data = await requestAiLearningPlan({
+        level: analytics.level,
+        completedDaysCount: analytics.completedDaysCount,
+        currentStreak: myLeaderboard?.currentStreak ?? 0,
+        averageQuizScore: analytics.avgQuizScore,
+        codingPassRate: analytics.codingPassRate,
+        strugglingTopics: analytics.strugglingTopics,
+        recentPassedTopics: analytics.recentPassedTopics,
+        completedProjectCount: analytics.completedProjectCount,
+        idToken: token,
       });
 
-      const data = (await resp.json().catch(() => ({}))) as PersonalizedLearningPlan & { error?: string };
-      if (!resp.ok || !data.learnerSummary) {
-        throw new Error(data.error || 'Could not generate AI recommendations right now.');
-      }
-
-      setPlan(data);
+      setPlan({
+        ...data,
+        planSource: data.source,
+      });
       setShowRevisionEditor(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reach AI Coach right now.');
+      const message =
+        err instanceof Error ? err.message : 'Unable to reach AI Coach right now.';
+      // Provide an honest rule-based local fallback from Firestore progress while surfacing the AI notice
+      setPlan(buildLocalRuleBasedLearningPlan(analytics, message));
+      setShowRevisionEditor(false);
     } finally {
       setLoading(false);
     }
@@ -297,6 +241,12 @@ export const AiLearningCoachCard: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-4">
+            {plan.fallbackNotice && (
+              <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{plan.fallbackNotice}</span>
+              </div>
+            )}
             <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
               {plan.learnerSummary}
             </p>

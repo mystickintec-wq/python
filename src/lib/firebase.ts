@@ -43,6 +43,7 @@ export interface OfflinePersistenceState {
 }
 
 const app = initializeApp(firebaseConfig);
+export const firebaseApp = app;
 
 let persistenceState: OfflinePersistenceState = {
   enabled: false,

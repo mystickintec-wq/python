@@ -1,5 +1,9 @@
 import { auth } from './firebase';
-import { apiUrl } from './apiClient';
+import {
+  apiUrl,
+  fetchRuntimeCapabilities,
+  getCachedRuntimeCapabilities,
+} from './apiClient';
 import type { ExerciseTierKey, UnitTestResult } from '../types';
 
 export type ServerAssessmentType = 'day-tier' | 'project' | 'capstone' | 'mastery' | 'practice';
@@ -35,10 +39,46 @@ export interface ServerHealthStatus {
   timestamp: string;
 }
 
+export interface LocalClientErrorEntry {
+  timestamp: string;
+  source: string;
+  view: string;
+  message: string;
+}
+
+const LOCAL_CLIENT_ERRORS_KEY = 'codequest_local_client_errors_v1';
+
+export function getLocalClientErrors(): LocalClientErrorEntry[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.sessionStorage.getItem(LOCAL_CLIENT_ERRORS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as LocalClientErrorEntry[]).slice(0, 15) : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordLocalClientError(entry: LocalClientErrorEntry): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const existing = getLocalClientErrors();
+    const next = [entry, ...existing].slice(0, 15);
+    window.sessionStorage.setItem(LOCAL_CLIENT_ERRORS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore sessionStorage quota issues
+  }
+}
+
 export async function checkServerGraderHealth(): Promise<ServerHealthStatus | null> {
   try {
     const resp = await fetch(apiUrl('/api/health'));
     if (!resp.ok) return null;
+    const contentType = resp.headers?.get?.('content-type') || '';
+    if (contentType && !contentType.toLowerCase().includes('application/json')) {
+      return null;
+    }
     return (await resp.json()) as ServerHealthStatus;
   } catch {
     return null;
@@ -64,6 +104,25 @@ export async function runServerSideAssessment(params: {
       timedOut: false,
       runtime: 'server-python3',
       assessmentLabel: 'Sign-In Required',
+      serverVerified: false,
+    };
+  }
+
+  const caps = await fetchRuntimeCapabilities();
+  if (!caps.online || !caps.serverGradingEnabled) {
+    return {
+      passed: false,
+      passedCount: 0,
+      totalCount: 0,
+      results: [],
+      stdout: '',
+      stderr: '',
+      error:
+        'Trusted server-side Python grading is not attached on this Firebase Spark deployment. Run and test your solution in Browser Pyodide Mode.',
+      executionMs: 0,
+      timedOut: false,
+      runtime: 'server-python3',
+      assessmentLabel: 'Browser Pyodide Mode',
       serverVerified: false,
     };
   }
@@ -140,6 +199,17 @@ export async function requestCertificateServerSeal(params: {
   if (!user) {
     return { verificationHash: '', verifiedByServer: false, error: 'Please sign in first.' };
   }
+
+  const caps = await fetchRuntimeCapabilities();
+  if (!caps.online) {
+    return {
+      verificationHash: '',
+      verifiedByServer: false,
+      error:
+        'Cryptographically sealed official certificates require the optional signing backend (not active on Spark-only hosting). Your Capstone submission is still saved safely in Firestore.',
+    };
+  }
+
   try {
     const idToken = await user.getIdToken();
     const resp = await fetch(apiUrl('/api/certificates/sign'), {
@@ -175,24 +245,40 @@ export async function requestCertificateServerSeal(params: {
   }
 }
 
-export async function verifyCertificateServerSeal(params: {
+export type CertificateSealCheckStatus = 'verified' | 'invalid' | 'backend-unavailable';
+
+export async function verifyCertificateSealStatus(params: {
   certificateNumber: string;
   studentName: string;
   courseTitle: string;
   verificationHash: string;
-}): Promise<boolean> {
+}): Promise<CertificateSealCheckStatus> {
+  const caps = await fetchRuntimeCapabilities();
+  if (!caps.online) {
+    return 'backend-unavailable';
+  }
   try {
     const resp = await fetch(apiUrl('/api/certificates/verify-signature'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     });
-    if (!resp.ok) return false;
+    if (!resp.ok) return 'invalid';
     const data = (await resp.json()) as { validSignature?: boolean };
-    return Boolean(data.validSignature);
+    return data.validSignature ? 'verified' : 'invalid';
   } catch {
-    return false;
+    return 'backend-unavailable';
   }
+}
+
+export async function verifyCertificateServerSeal(params: {
+  certificateNumber: string;
+  studentName: string;
+  courseTitle: string;
+  verificationHash: string;
+}): Promise<boolean> {
+  const status = await verifyCertificateSealStatus(params);
+  return status === 'verified';
 }
 
 export interface VerifiedXpReceiptResult {
@@ -222,6 +308,12 @@ export async function requestVerifiedXpReceipt(params: {
   if (!user) {
     return { approved: true, verifiedByServer: false, offlineFallback: true };
   }
+
+  const cachedCaps = getCachedRuntimeCapabilities();
+  if (cachedCaps && !cachedCaps.online) {
+    return { approved: true, verifiedByServer: false, offlineFallback: true };
+  }
+
   try {
     const idToken = await user.getIdToken();
     const resp = await fetch(apiUrl('/api/xp/verify-award'), {
@@ -258,14 +350,28 @@ export async function requestVerifiedXpReceipt(params: {
 
 export function reportClientError(params: { view: string; code: string; message: string }): void {
   try {
+    const entry: LocalClientErrorEntry = {
+      timestamp: new Date().toISOString(),
+      source: params.code.slice(0, 48),
+      view: params.view.slice(0, 48),
+      message: params.message.slice(0, 220),
+    };
+    recordLocalClientError(entry);
+
+    const cachedCaps = getCachedRuntimeCapabilities();
+    if (cachedCaps && !cachedCaps.online) {
+      // Avoid noisy 404 telemetry POSTs on frontend-only Firebase Hosting Spark deployments
+      return;
+    }
+
     if (typeof fetch !== 'function') return;
     void fetch(apiUrl('/api/telemetry/client-error'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        view: params.view.slice(0, 48),
-        code: params.code.slice(0, 48),
-        message: params.message.slice(0, 220),
+        view: entry.view,
+        code: entry.source,
+        message: entry.message,
       }),
       keepalive: true,
     }).catch(() => undefined);
@@ -273,4 +379,3 @@ export function reportClientError(params: { view: string; code: string; message:
     // Telemetry must never throw
   }
 }
-

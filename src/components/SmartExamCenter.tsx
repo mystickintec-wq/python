@@ -15,12 +15,14 @@ import {
 } from 'lucide-react';
 import { PythonEditor } from './PythonEditor';
 import { useApp } from '../context/AppContext';
-import { apiUrl } from '../lib/apiClient';
-import type {
-  GradedExamResult,
-  PublicExamDetail,
-  PublicExamSummary,
-} from '../lib/examEngine';
+import {
+  loadExamCatalog,
+  loadExamDetail,
+  submitSmartExam,
+  type ClientGradedExamResult,
+  type ExamGradingMode,
+} from '../lib/examService';
+import type { PublicExamDetail, PublicExamSummary } from '../lib/examCatalog';
 
 interface SavedExamAttempt {
   examId: string;
@@ -38,7 +40,7 @@ const QUESTION_TYPE_LABELS: Record<string, string> = {
   true_false: 'True / False',
   output_prediction: 'Output Prediction',
   debugging: 'Debugging',
-  code_writing: 'Code Writing (Server Sandbox)',
+  code_writing: 'Code Writing (Python)',
 };
 
 function readExamHistory(): SavedExamAttempt[] {
@@ -75,6 +77,7 @@ export const SmartExamCenter: React.FC = () => {
   const { firebaseUser, awardBonusXp, xpTransactions, notify } = useApp();
 
   const [catalog, setCatalog] = useState<PublicExamSummary[]>([]);
+  const [examMode, setExamMode] = useState<ExamGradingMode>('browser-educational');
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
 
@@ -87,7 +90,7 @@ export const SmartExamCenter: React.FC = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [gradedResult, setGradedResult] = useState<GradedExamResult | null>(null);
+  const [gradedResult, setGradedResult] = useState<ClientGradedExamResult | null>(null);
   const [examHistory, setExamHistory] = useState<SavedExamAttempt[]>(() => readExamHistory());
 
   const passedExamKeys = useMemo(
@@ -98,14 +101,11 @@ export const SmartExamCenter: React.FC = () => {
   useEffect(() => {
     let active = true;
     setLoadingCatalog(true);
-    fetch(apiUrl('/api/exams/catalog'))
-      .then(async (r) => {
-        const data = (await r.json()) as { exams?: PublicExamSummary[]; error?: string };
-        if (!r.ok || !Array.isArray(data.exams)) {
-          throw new Error(data.error || 'Could not load examination catalog.');
-        }
+    loadExamCatalog()
+      .then((res) => {
         if (active) {
-          setCatalog(data.exams);
+          setCatalog(res.exams);
+          setExamMode(res.mode);
           setCatalogError(null);
         }
       })
@@ -129,10 +129,9 @@ export const SmartExamCenter: React.FC = () => {
     setSubmitError(null);
 
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      let idToken: string | null = null;
       if (firebaseUser) {
-        const token = await firebaseUser.getIdToken();
-        headers.Authorization = `Bearer ${token}`;
+        idToken = await firebaseUser.getIdToken();
       }
 
       const answers = activeExam.questions.map((q) => ({
@@ -145,18 +144,15 @@ export const SmartExamCenter: React.FC = () => {
         ? Math.max(1, Math.round((Date.now() - startedAtMs) / 1000))
         : 0;
 
-      const resp = await fetch(apiUrl(`/api/exams/${encodeURIComponent(activeExam.id)}/submit`), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ answers, durationSeconds }),
+      const payload = await submitSmartExam({
+        examId: activeExam.id,
+        answers,
+        durationSeconds,
+        idToken,
       });
 
-      const payload = (await resp.json().catch(() => ({}))) as GradedExamResult & { error?: string };
-      if (!resp.ok || typeof payload.percentage !== 'number') {
-        throw new Error(payload.error || 'Server could not grade this exam right now.');
-      }
-
       setGradedResult(payload);
+      setExamMode(payload.gradingMode);
       setExamHistory(
         saveExamAttempt({
           examId: payload.examId,
@@ -216,11 +212,8 @@ export const SmartExamCenter: React.FC = () => {
     setSubmitError(null);
     setGradedResult(null);
     try {
-      const resp = await fetch(apiUrl(`/api/exams/${encodeURIComponent(examId)}`));
-      const detail = (await resp.json()) as PublicExamDetail & { error?: string };
-      if (!resp.ok || !Array.isArray(detail.questions)) {
-        throw new Error(detail.error || 'Could not start examination.');
-      }
+      const { exam: detail, mode } = await loadExamDetail(examId);
+      setExamMode(mode);
       const initialCodes: Record<string, string> = {};
       for (const q of detail.questions) {
         if (q.type === 'code_writing' && q.starterCode) {
@@ -279,7 +272,12 @@ export const SmartExamCenter: React.FC = () => {
         <div className="rounded-xl border border-[#D4A84B]/50 bg-white dark:bg-[#0D1C38] p-5 flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-xs font-mono text-[#B48425] dark:text-[#E4BA5E]">
-              {activeExam.levelLabel} · Server-Graded Examination
+              {activeExam.levelLabel} ·{' '}
+              {examMode === 'server-authoritative'
+                ? 'Server-Graded Examination'
+                : examMode === 'edge-objective'
+                  ? 'Edge-Graded Examination'
+                  : 'Browser Practice Examination (Pyodide)'}
             </p>
             <h2 className="font-display text-xl font-bold text-[#0A1931] dark:text-white">
               {activeExam.title}
@@ -325,7 +323,11 @@ export const SmartExamCenter: React.FC = () => {
               <div className="space-y-1">
                 <p className="text-xs font-mono uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-[#059669] dark:text-[#5FFFA8]" />
-                  Authoritative Server Grading Complete
+                  {gradedResult.gradingMode === 'server-authoritative'
+                    ? 'Authoritative Server Grading Complete'
+                    : gradedResult.gradingMode === 'edge-objective'
+                      ? 'Edge Objective Grading Complete'
+                      : 'Browser Practice Grading Complete (Pyodide)'}
                 </p>
                 <h3 className="font-display text-2xl font-bold text-[#0A1931] dark:text-white">
                   {gradedResult.passed ? 'Examination Passed!' : 'Keep Practicing — Review Explanations Below'}
@@ -500,7 +502,11 @@ export const SmartExamCenter: React.FC = () => {
         {!gradedResult && (
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1C38] p-5">
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              All objective & code-writing answers are graded authoritatively on the server.
+              {examMode === 'server-authoritative'
+                ? 'All objective & code-writing answers are graded authoritatively on the server.'
+                : examMode === 'edge-objective'
+                  ? 'Objective answers are graded on the edge API; test code questions in Pyodide above.'
+                  : 'Browser Practice Grading: objective and Python code answers are graded locally via Pyodide (not tamper-proof; connect optional backend for proctored verification).'}
             </p>
             <button
               type="button"
@@ -511,12 +517,14 @@ export const SmartExamCenter: React.FC = () => {
               {submitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Grading on Server...
+                  {examMode === 'browser-educational' ? 'Grading in Browser...' : 'Grading on Server...'}
                 </>
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  Submit Exam for Server Grading
+                  {examMode === 'browser-educational'
+                    ? 'Submit Exam for Browser Grading'
+                    : 'Submit Exam for Server Grading'}
                 </>
               )}
             </button>
@@ -533,13 +541,19 @@ export const SmartExamCenter: React.FC = () => {
         <div className="space-y-1">
           <p className="text-xs font-mono text-[#059669] dark:text-[#5FFFA8] flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4" />
-            Zero Client Answer Exposure · Timed & Sandbox-Verified
+            {examMode === 'server-authoritative'
+              ? 'Zero Client Answer Exposure · Timed & Server Sandbox-Verified'
+              : examMode === 'edge-objective'
+                ? 'Edge Objective Grading · Timed Certification Practice'
+                : 'Browser Practice Mode (Pyodide) · Self-Paced Timed Assessment'}
           </p>
           <h2 className="font-display text-xl font-bold text-[#0A1931] dark:text-white">
             6-Level Python Certification Examinations
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 max-w-2xl">
-            Each exam combines multiple-choice, true/false, output prediction, debugging, and live server-graded Python code-writing questions.
+            {examMode === 'browser-educational'
+              ? 'Each exam combines multiple-choice, true/false, output prediction, debugging, and live browser Pyodide code-writing questions. Browser-side scores are for self-paced learning and are not tamper-proof; connect the optional backend for proctored verification.'
+              : 'Each exam combines multiple-choice, true/false, output prediction, debugging, and live server-graded Python code-writing questions.'}
           </p>
         </div>
         <div className="text-right">

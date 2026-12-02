@@ -36,6 +36,9 @@ export default defineConfig(() => {
             if (id.includes('@firebase/firestore') || id.includes('firebase/firestore')) {
               return 'vendor-firestore';
             }
+            if (id.includes('@firebase/ai') || id.includes('firebase/ai')) {
+              return 'vendor-firebase-ai';
+            }
             if (id.includes('@firebase/auth') || id.includes('firebase/auth')) {
               return 'vendor-firebase-auth';
             }
