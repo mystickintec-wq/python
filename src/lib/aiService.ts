@@ -11,6 +11,11 @@ import type {
   TutorHistoryTurn,
   TutorLearningContext,
 } from './geminiTutor';
+import {
+  CODE_REVIEW_QUALITY_GUIDANCE,
+  LEARNING_PLAN_QUALITY_GUIDANCE,
+  TUTOR_QUALITY_GUIDANCE,
+} from './aiPromptGuidance';
 
 export type AiProviderPreference = 'auto' | 'backend' | 'firebase-ai-logic';
 export type ActiveAiSource = 'backend-api' | 'firebase-ai-logic';
@@ -175,6 +180,8 @@ export function buildFrontendTutorInstruction(
     '',
     'PEDAGOGY & HINT-FIRST RULE:',
     '- When a student asks for help solving an exercise or coding challenge, explain the concept or mistake first, offer a guiding hint or small parallel example, and avoid immediately dumping the complete final solution unless explicitly requested.',
+    '',
+    TUTOR_QUALITY_GUIDANCE,
     '',
     'RESPONSE STYLE:',
     '- Use clear Markdown (short paragraphs, bullet lists, bold key terms, fenced ```python blocks).',
@@ -489,6 +496,7 @@ export async function requestAiCodeReview(
     'Analyze the student Python code and return clear, constructive, educational feedback in JSON.',
     'TEACHING RULE: Teach the student how to improve their code rather than dumping a complete rewritten solution.',
     'Keep every bullet crisp, actionable, and beginner-friendly when appropriate. Never output HTML.',
+    CODE_REVIEW_QUALITY_GUIDANCE,
   ].join('\n');
 
   const promptParts = [
@@ -579,6 +587,7 @@ export async function requestAiLearningPlan(
     LEVEL_GUIDANCE[VALID_LEVELS.has(input.level) ? input.level : 'beginner'],
     'Analyze the anonymous learning telemetry and return a structured JSON study plan.',
     'Recommend specific 30 Days of Python days (1–30), one suitable Project Lab build, 2–4 topics needing extra practice, and one short, runnable personalized revision exercise with starterCode and a guiding hint (never include the final solution in starterCode).',
+    LEARNING_PLAN_QUALITY_GUIDANCE,
   ].join('\n');
 
   const prompt = [
