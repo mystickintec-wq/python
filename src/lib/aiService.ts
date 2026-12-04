@@ -1,5 +1,9 @@
 import { apiUrl, fetchRuntimeCapabilities } from './apiClient';
-import { firebaseApp } from './firebase';
+import {
+  ensureFirebaseAppCheck,
+  firebaseApp,
+  isAppCheckConfigured,
+} from './firebase';
 import type { TutorLearningLevel, TutorSpeedMode } from './tutorMarkdown';
 import type {
   CodeReviewResult,
@@ -202,6 +206,7 @@ async function defaultFirebaseAiModelFactory(params: {
   systemInstruction: string;
   jsonSchema?: 'code_review' | 'learning_plan';
 }): Promise<MinimalFirebaseAiModel> {
+  await ensureFirebaseAppCheck();
   const { getAI, getGenerativeModel, GoogleAIBackend, Schema } = await import('firebase/ai');
   const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() });
 
@@ -273,7 +278,13 @@ async function defaultFirebaseAiModelFactory(params: {
 
 function mapFirebaseAiError(err: unknown): Error {
   const raw = err instanceof Error ? err.message : String(err || '');
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
   const lower = raw.toLowerCase();
+  const projectId = firebaseApp.options.projectId || 'your-project';
+  const consoleUrl = `https://console.firebase.google.com/project/${projectId}/ailogic/`;
 
   if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
     return new Error(
@@ -281,26 +292,55 @@ function mapFirebaseAiError(err: unknown): Error {
     );
   }
   if (
-    lower.includes('firebase ai') ||
+    code === 'ai/api-not-enabled' ||
+    code === 'api-not-enabled' ||
+    lower.includes('api-not-enabled') ||
+    lower.includes('service_disabled') ||
     lower.includes('not been used in project') ||
-    lower.includes('firebasevertexai') ||
-    lower.includes('generativelanguage') ||
-    lower.includes('permission_denied') ||
-    lower.includes('403') ||
-    lower.includes('api_key')
+    lower.includes('requires the firebase ai api')
   ) {
     return new Error(
-      'Firebase AI Logic (Gemini Developer API) is not enabled on this Firebase project yet. Enable Firebase AI Logic in the Firebase Console (Spark free tier) or connect an optional backend API.'
+      `Firebase AI Logic (Gemini Developer API) is not enabled on Firebase project "${projectId}" yet. Open ${consoleUrl}, click "Get started", choose "Gemini Developer API" (Spark free tier), wait 1–2 minutes, and retry.`
     );
   }
-  if (lower.includes('404') || lower.includes('not_found')) {
+  if (lower.includes('[404') || lower.includes('404 not found') || lower.includes('not_found')) {
     return new Error(
       'The selected Gemini model is temporarily unavailable via Firebase AI Logic. Try switching between Tutor and Fast mode.'
     );
   }
+  if (
+    lower.includes('app-check') ||
+    lower.includes('app check') ||
+    lower.includes('appcheck') ||
+    lower.includes('[401') ||
+    lower.includes('401 unauthorized') ||
+    lower.includes('unauthenticated')
+  ) {
+    return new Error(
+      isAppCheckConfigured()
+        ? `Firebase App Check rejected this request. Make sure your domain is registered under reCAPTCHA & Firebase Console → App Check for project "${projectId}".`
+        : `Firebase AI Logic enforces Firebase App Check, but no public reCAPTCHA site key (VITE_RECAPTCHA_SITE_KEY) is configured in this web build yet. Register your web app in Firebase Console → App Check (free Spark tier) and rebuild with VITE_RECAPTCHA_SITE_KEY.`
+    );
+  }
+  if (
+    lower.includes('api_key_service_blocked') ||
+    lower.includes('api_key_http_referrer_blocked') ||
+    lower.includes('referer') ||
+    lower.includes('permission_denied') ||
+    lower.includes('[403') ||
+    lower.includes('403 forbidden')
+  ) {
+    const appCheckHint = isAppCheckConfigured()
+      ? ''
+      : ' Also check Firebase Console → App Check: Firebase AI Logic automatically enforces App Check, so configure VITE_RECAPTCHA_SITE_KEY (or unenforce App Check temporarily for testing).';
+    return new Error(
+      `Firebase AI Logic returned 403 Permission Denied. Confirm Firebase AI Logic (Gemini Developer API) is enabled at ${consoleUrl}, and verify API key / domain settings.${appCheckHint}`
+    );
+  }
+  const sanitized = raw.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[redacted-key]');
   return new Error(
-    raw && raw.length <= 220
-      ? raw
+    sanitized && sanitized.length <= 240
+      ? sanitized
       : 'Unable to reach Gemini right now. Check your internet connection and try again.'
   );
 }

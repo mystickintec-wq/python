@@ -270,6 +270,61 @@ describe('Frontend-First Spark Architecture Adapters', () => {
           { providerOverride: 'firebase-ai-logic', modelFactory: quotaFactory }
         )
       ).rejects.toThrow(/quota/i);
+
+      // Regression: a 404 error whose URL contains firebasevertexai.googleapis.com must NOT say "not enabled"
+      const model404Factory: FirebaseAiModelFactory = async () => {
+        throw new Error(
+          'Error fetching from https://firebasevertexai.googleapis.com/v1beta/projects/gen-lang-client-0924729560/models/x:generateContent: [404 Not Found] models/x is not found'
+        );
+      };
+      await expect(
+        sendTutorChat(
+          {
+            message: 'Explain sets',
+            level: 'beginner',
+            mode: 'standard',
+            history: [],
+            context: {},
+          },
+          { providerOverride: 'firebase-ai-logic', modelFactory: model404Factory }
+        )
+      ).rejects.toThrow(/model is temporarily unavailable/i);
+
+      const blocked403Factory: FirebaseAiModelFactory = async () => {
+        throw new Error(
+          'Error fetching from https://firebasevertexai.googleapis.com/v1beta/projects/gen-lang-client-0924729560/models/x:generateContent: [403 Forbidden] API_KEY_HTTP_REFERRER_BLOCKED'
+        );
+      };
+      await expect(
+        sendTutorChat(
+          {
+            message: 'Explain tuples',
+            level: 'beginner',
+            mode: 'standard',
+            history: [],
+            context: {},
+          },
+          { providerOverride: 'firebase-ai-logic', modelFactory: blocked403Factory }
+        )
+      ).rejects.toThrow(/403 Permission Denied/i);
+
+      const appCheck401Factory: FirebaseAiModelFactory = async () => {
+        throw new Error(
+          'Error fetching from https://firebasevertexai.googleapis.com/v1beta/projects/gen-lang-client-0924729560/models/gemini-4-hydrogen:generateContent: [401 Unauthorized] Firebase App Check token is invalid.'
+        );
+      };
+      await expect(
+        sendTutorChat(
+          {
+            message: 'Explain dicts',
+            level: 'beginner',
+            mode: 'standard',
+            history: [],
+            context: {},
+          },
+          { providerOverride: 'firebase-ai-logic', modelFactory: appCheck401Factory }
+        )
+      ).rejects.toThrow(/App Check/i);
     });
 
     it('preserves optional backend proxy routing when providerOverride is backend', async () => {

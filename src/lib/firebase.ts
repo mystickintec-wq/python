@@ -45,6 +45,85 @@ export interface OfflinePersistenceState {
 const app = initializeApp(firebaseConfig);
 export const firebaseApp = app;
 
+let appCheckInitialized = false;
+let appCheckInitPromise: Promise<boolean> | null = null;
+
+export function getConfiguredRecaptchaSiteKey(): string {
+  const fromEnv =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_RECAPTCHA_SITE_KEY
+      ? String(import.meta.env.VITE_RECAPTCHA_SITE_KEY).trim()
+      : '';
+  const fromConfig =
+    typeof firebaseConfig.recaptchaSiteKey === 'string'
+      ? firebaseConfig.recaptchaSiteKey.trim()
+      : '';
+  return fromEnv || fromConfig;
+}
+
+export function isAppCheckConfigured(): boolean {
+  return Boolean(getConfiguredRecaptchaSiteKey());
+}
+
+/**
+ * Initializes Firebase App Check on the web when a public reCAPTCHA site key is configured
+ * (via VITE_RECAPTCHA_SITE_KEY or firebase-applet-config.json recaptchaSiteKey).
+ * Firebase AI Logic automatically enforces App Check on newly enabled projects.
+ * Debug tokens are ONLY honored in local dev mode (never in production builds).
+ */
+export async function ensureFirebaseAppCheck(): Promise<boolean> {
+  if (appCheckInitialized) return true;
+  if (typeof window === 'undefined') return false;
+
+  const siteKey = getConfiguredRecaptchaSiteKey();
+  if (!siteKey) return false;
+
+  if (!appCheckInitPromise) {
+    appCheckInitPromise = (async () => {
+      try {
+        if (import.meta.env.DEV && import.meta.env.VITE_APP_CHECK_DEBUG_TOKEN) {
+          const debugVal = String(import.meta.env.VITE_APP_CHECK_DEBUG_TOKEN).trim();
+          (window as unknown as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN =
+            debugVal === 'true' ? true : debugVal;
+        }
+
+        const {
+          initializeAppCheck,
+          ReCaptchaEnterpriseProvider,
+          ReCaptchaV3Provider,
+        } = await import('firebase/app-check');
+
+        const providerMode = String(import.meta.env.VITE_APP_CHECK_PROVIDER || 'enterprise')
+          .trim()
+          .toLowerCase();
+        const provider =
+          providerMode === 'v3'
+            ? new ReCaptchaV3Provider(siteKey)
+            : new ReCaptchaEnterpriseProvider(siteKey);
+
+        initializeAppCheck(app, {
+          provider,
+          isTokenAutoRefreshEnabled: true,
+        });
+        appCheckInitialized = true;
+        return true;
+      } catch (err) {
+        console.warn(
+          'Firebase App Check initialization skipped:',
+          err instanceof Error ? err.message : String(err)
+        );
+        return false;
+      }
+    })();
+  }
+
+  return appCheckInitPromise;
+}
+
+// Kick off App Check early in the browser when a public site key is present
+if (typeof window !== 'undefined' && isAppCheckConfigured()) {
+  void ensureFirebaseAppCheck();
+}
+
 let persistenceState: OfflinePersistenceState = {
   enabled: false,
   mode: 'memory-fallback',
