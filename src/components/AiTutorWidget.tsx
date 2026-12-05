@@ -338,7 +338,7 @@ export const AiTutorWidget: React.FC = () => {
   };
 
   const sendMessage = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, options?: { isRetry?: boolean }) => {
       const trimmed = rawText.trim();
       if (!trimmed || sending) return;
 
@@ -351,26 +351,40 @@ export const AiTutorWidget: React.FC = () => {
       setErrorMsg(null);
       setLastFailedPrompt(null);
 
-      const userMessage: TutorChatMessage = {
-        id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        role: 'user',
-        text: trimmed,
-        createdAt: Date.now(),
-      };
+      // Avoid duplicating the trailing failed user message when clicking Retry
+      const baseHistory =
+        options?.isRetry &&
+        messages.length > 0 &&
+        messages[messages.length - 1].role === 'user' &&
+        messages[messages.length - 1].text === trimmed
+          ? messages.slice(0, -1)
+          : messages;
 
-      const historyPayload = messages.slice(-10).map((m) => ({
+      const historyPayload = baseHistory.slice(-10).map((m) => ({
         role: m.role,
         text: m.text,
       }));
 
-      setMessages((prev) => [...prev, userMessage]);
-      setInput('');
+      if (!options?.isRetry) {
+        const userMessage: TutorChatMessage = {
+          id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          role: 'user',
+          text: trimmed,
+          createdAt: Date.now(),
+        };
+        setMessages((prev) => [...prev, userMessage]);
+        setInput('');
+      }
       setSending(true);
 
       try {
         let idToken: string | null = null;
         if (firebaseUser) {
-          idToken = await firebaseUser.getIdToken();
+          try {
+            idToken = await firebaseUser.getIdToken();
+          } catch {
+            idToken = null;
+          }
         }
 
         // Send strictly anonymous learning context — never email, name, uid, or personal data
@@ -649,7 +663,7 @@ export const AiTutorWidget: React.FC = () => {
                   <button
                     type="button"
                     disabled={sending}
-                    onClick={() => void sendMessage(lastFailedPrompt)}
+                    onClick={() => void sendMessage(lastFailedPrompt, { isRetry: true })}
                     className="inline-flex items-center gap-1.5 font-semibold text-rose-700 dark:text-rose-300 hover:underline"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />

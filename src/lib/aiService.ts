@@ -214,73 +214,77 @@ async function defaultFirebaseAiModelFactory(params: {
   jsonSchema?: 'code_review' | 'learning_plan';
 }): Promise<MinimalFirebaseAiModel> {
   await ensureFirebaseAppCheck();
-  const { getAI, getGenerativeModel, GoogleAIBackend, Schema } = await import('firebase/ai');
+  const { getAI, getGenerativeModel, GoogleAIBackend, Schema, ThinkingLevel } = await import('firebase/ai');
   const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() });
 
-  let generationConfig: Record<string, unknown> | undefined;
+  const generationConfig: Record<string, unknown> = {};
+  if (params.model === 'gemini-4-hydrogen') {
+    generationConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+  }
+
   if (params.jsonSchema === 'code_review') {
-    generationConfig = {
-      responseMimeType: 'application/json',
-      responseSchema: Schema.object({
-        properties: {
-          summary: Schema.string(),
-          errorsAndBugs: Schema.array({ items: Schema.string() }),
-          readabilityFeedback: Schema.array({ items: Schema.string() }),
-          bestPractices: Schema.array({ items: Schema.string() }),
-          complexityAnalysis: Schema.string(),
-          alternativeApproach: Schema.string(),
-          nextHint: Schema.string(),
-        },
-      }),
-    };
+    generationConfig.responseMimeType = 'application/json';
+    generationConfig.responseSchema = Schema.object({
+      properties: {
+        summary: Schema.string(),
+        errorsAndBugs: Schema.array({ items: Schema.string() }),
+        readabilityFeedback: Schema.array({ items: Schema.string() }),
+        bestPractices: Schema.array({ items: Schema.string() }),
+        complexityAnalysis: Schema.string(),
+        alternativeApproach: Schema.string(),
+        nextHint: Schema.string(),
+      },
+    });
   } else if (params.jsonSchema === 'learning_plan') {
-    generationConfig = {
-      responseMimeType: 'application/json',
-      responseSchema: Schema.object({
-        properties: {
-          learnerSummary: Schema.string(),
-          recommendedDifficulty: Schema.enumString({
-            enum: ['absolute_beginner', 'beginner', 'elementary', 'intermediate', 'advanced', 'professional'],
-          }),
-          focusTopics: Schema.array({ items: Schema.string() }),
-          recommendedLessons: Schema.array({
-            items: Schema.object({
-              properties: {
-                dayNumber: Schema.integer(),
-                title: Schema.string(),
-                reason: Schema.string(),
-              },
-            }),
-          }),
-          recommendedProject: Schema.object({
+    generationConfig.responseMimeType = 'application/json';
+    generationConfig.responseSchema = Schema.object({
+      properties: {
+        learnerSummary: Schema.string(),
+        recommendedDifficulty: Schema.enumString({
+          enum: ['absolute_beginner', 'beginner', 'elementary', 'intermediate', 'advanced', 'professional'],
+        }),
+        focusTopics: Schema.array({ items: Schema.string() }),
+        recommendedLessons: Schema.array({
+          items: Schema.object({
             properties: {
+              dayNumber: Schema.integer(),
               title: Schema.string(),
-              difficulty: Schema.string(),
               reason: Schema.string(),
             },
           }),
-          revisionExercise: Schema.object({
-            properties: {
-              title: Schema.string(),
-              topic: Schema.string(),
-              difficulty: Schema.enumString({
-                enum: ['absolute_beginner', 'beginner', 'elementary', 'intermediate', 'advanced', 'professional'],
-              }),
-              prompt: Schema.string(),
-              starterCode: Schema.string(),
-              hint: Schema.string(),
-            },
-          }),
-        },
-      }),
-    };
+        }),
+        recommendedProject: Schema.object({
+          properties: {
+            title: Schema.string(),
+            difficulty: Schema.string(),
+            reason: Schema.string(),
+          },
+        }),
+        revisionExercise: Schema.object({
+          properties: {
+            title: Schema.string(),
+            topic: Schema.string(),
+            difficulty: Schema.enumString({
+              enum: ['absolute_beginner', 'beginner', 'elementary', 'intermediate', 'advanced', 'professional'],
+            }),
+            prompt: Schema.string(),
+            starterCode: Schema.string(),
+            hint: Schema.string(),
+          },
+        }),
+      },
+    });
   }
 
-  return getGenerativeModel(ai, {
-    model: params.model,
-    systemInstruction: params.systemInstruction,
-    ...(generationConfig ? { generationConfig } : {}),
-  }) as unknown as MinimalFirebaseAiModel;
+  return getGenerativeModel(
+    ai,
+    {
+      model: params.model,
+      systemInstruction: params.systemInstruction,
+      ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+    },
+    { timeout: 35_000 }
+  ) as unknown as MinimalFirebaseAiModel;
 }
 
 function mapFirebaseAiError(err: unknown): Error {

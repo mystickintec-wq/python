@@ -106,6 +106,9 @@ describe('Firestore Offline Persistence Configuration', () => {
       cacheSizeBytes: -1,
     });
     expect(mockInitializeFirestore).toHaveBeenCalledTimes(1);
+    expect(mockInitializeFirestore.mock.calls[0][1]).toMatchObject({
+      experimentalAutoDetectLongPolling: true,
+    });
     expect(mockInitializeFirestore.mock.calls[0][2]).toBe(
       'ai-studio-66108e8c-6824-48c8-a53f-bc3408517709'
     );

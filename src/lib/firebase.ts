@@ -139,6 +139,7 @@ function createFirestoreWithOfflinePersistence(): Firestore {
       const instance = initializeFirestore(
         app,
         {
+          experimentalAutoDetectLongPolling: true,
           localCache: persistentLocalCache({
             tabManager: persistentMultipleTabManager(),
             cacheSizeBytes: CACHE_SIZE_UNLIMITED,
@@ -181,7 +182,14 @@ function createFirestoreWithOfflinePersistence(): Firestore {
   }
 
   try {
-    return initializeFirestore(app, { localCache: memoryLocalCache() }, databaseId);
+    return initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+        localCache: memoryLocalCache(),
+      },
+      databaseId
+    );
   } catch {
     return getFirestore(app, databaseId);
   }

@@ -1,4 +1,4 @@
-import { GoogleGenAI, type Content } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, type Content } from '@google/genai';
 import type { TutorLearningLevel, TutorSpeedMode } from './tutorMarkdown';
 
 export const TUTOR_MODELS: Record<TutorSpeedMode, string> = {
@@ -347,6 +347,7 @@ interface MinimalGeminiClient {
       contents: Content[];
       config?: {
         systemInstruction?: string;
+        thinkingConfig?: { thinkingLevel: ThinkingLevel };
       };
     }) => Promise<{ text?: string }>;
   };
@@ -384,6 +385,9 @@ export async function generateTutorReply(
         contents,
         config: {
           systemInstruction,
+          ...(model === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
         },
       });
 
@@ -467,6 +471,7 @@ interface MinimalJsonGeminiClient {
         systemInstruction?: string;
         responseMimeType?: string;
         responseSchema?: unknown;
+        thinkingConfig?: { thinkingLevel: ThinkingLevel };
       };
     }) => Promise<{ text?: string }>;
   };
@@ -548,6 +553,9 @@ export async function reviewPythonCode(
           systemInstruction,
           responseMimeType: 'application/json',
           responseSchema,
+          ...(model === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
         },
       });
 
@@ -753,6 +761,9 @@ export async function generateLearningRecommendations(
           systemInstruction,
           responseMimeType: 'application/json',
           responseSchema,
+          ...(model === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
         },
       });
 
