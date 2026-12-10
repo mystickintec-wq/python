@@ -133,6 +133,36 @@ describe('Frontend-First Spark Architecture Adapters', () => {
       expect(capturedParams[0].systemInstruction).toContain('Day 5');
     });
 
+    it('falls back from a quota-busy standard Gemini model to the known lightweight tutor model', async () => {
+      const attemptedModels: string[] = [];
+      const mockFactory: FirebaseAiModelFactory = async (params) => {
+        attemptedModels.push(params.model);
+        if (params.model === FRONTEND_AI_MODELS.standard) {
+          throw new Error('429 RESOURCE_EXHAUSTED: model quota exceeded');
+        }
+        return {
+          generateContent: async () => ({
+            response: { text: () => 'A Python dictionary stores key-value pairs.' },
+          }),
+        };
+      };
+
+      const result = await sendTutorChat(
+        {
+          message: 'What is a dictionary?',
+          level: 'beginner',
+          mode: 'standard',
+          history: [],
+          context: {},
+        },
+        { providerOverride: 'firebase-ai-logic', modelFactory: mockFactory }
+      );
+
+      expect(attemptedModels).toEqual([FRONTEND_AI_MODELS.standard, FRONTEND_AI_MODELS.fast]);
+      expect(result.model).toBe(FRONTEND_AI_MODELS.fast);
+      expect(result.reply).toContain('key-value pairs');
+    });
+
     it('routes AI Code Review through Firebase AI Logic and validates structured JSON response', async () => {
       const mockFactory: FirebaseAiModelFactory = async (params) => {
         expect(params.jsonSchema).toBe('code_review');
