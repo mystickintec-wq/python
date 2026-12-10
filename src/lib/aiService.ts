@@ -295,7 +295,7 @@ function shouldFallbackFirebaseModel(err: unknown): boolean {
       : '';
   const lower = raw.toLowerCase();
   return (
-    /\\b(404|429|500|502|503|504)\\b/.test(lower) ||
+    /\b(404|429|500|502|503|504)\b/.test(lower) ||
     code.includes('resource-exhausted') ||
     code.includes('unavailable') ||
     lower.includes('resource_exhausted') ||
