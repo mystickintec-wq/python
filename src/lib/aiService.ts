@@ -287,6 +287,24 @@ async function defaultFirebaseAiModelFactory(params: {
   ) as unknown as MinimalFirebaseAiModel;
 }
 
+function shouldFallbackFirebaseModel(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const lower = raw.toLowerCase();
+  return (
+    /\\b(404|429|500|502|503|504)\\b/.test(lower) ||
+    code.includes('resource-exhausted') ||
+    code.includes('unavailable') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('temporarily overloaded') ||
+    lower.includes('high demand') ||
+    lower.includes('service unavailable')
+  );
+}
+
 function mapFirebaseAiError(err: unknown): Error {
   const raw = err instanceof Error ? err.message : String(err || '');
   const code =
@@ -420,35 +438,67 @@ export async function sendTutorChat(
   const modelName = FRONTEND_AI_MODELS[input.mode];
   const systemInstruction = buildFrontendTutorInstruction(input.level, input.context);
   const factory = options?.modelFactory ?? defaultFirebaseAiModelFactory;
+  const contents = input.history
+    .slice(-10)
+    .filter((t) => (t.role === 'user' || t.role === 'model') && t.text.trim())
+    .map((t) => ({
+      role: t.role,
+      parts: [{ text: t.text.trim().slice(0, 2500) }],
+    }));
 
-  try {
-    const model = await factory({ model: modelName, systemInstruction });
-    const contents = input.history
-      .slice(-10)
-      .filter((t) => (t.role === 'user' || t.role === 'model') && t.text.trim())
-      .map((t) => ({
-        role: t.role,
-        parts: [{ text: t.text.trim().slice(0, 2500) }],
-      }));
+  const promptText = input.context.currentCodeSnippet
+    ? message + "\n\nStudent code snippet for reference:\n\`\`\`python\n" +
+      input.context.currentCodeSnippet.slice(0, 3000) + "\n\`\`\`"
+    : message;
+  contents.push({ role: 'user', parts: [{ text: promptText }] });
 
-    const promptText = input.context.currentCodeSnippet
-      ? `${message}\n\nStudent code snippet for reference:\n\`\`\`python\n${input.context.currentCodeSnippet.slice(0, 3000)}\n\`\`\``
-      : message;
-    contents.push({ role: 'user', parts: [{ text: promptText }] });
+  // Standard mode can fall back to the known lightweight model when the primary
+  // model is unavailable, overloaded, or has a model-specific quota limit.
+  const candidateModels =
+    modelName !== FRONTEND_AI_MODELS.fast
+      ? [modelName, FRONTEND_AI_MODELS.fast]
+      : [modelName];
+  let lastError: unknown;
 
-    const result = await model.generateContent({ contents });
-    const reply = result.response.text().trim();
-    if (!reply) {
-      throw new Error('The AI Tutor returned an empty reply. Please try rephrasing your question.');
+  for (const candidateModel of candidateModels) {
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const model = await factory({ model: candidateModel, systemInstruction });
+        const result = await model.generateContent({ contents });
+        const reply = result.response.text().trim();
+        if (!reply) {
+          throw new Error('The AI Tutor returned an empty reply. Please try rephrasing your question.');
+        }
+        return {
+          reply,
+          model: candidateModel,
+          source: 'firebase-ai-logic',
+        };
+      } catch (err) {
+        lastError = err;
+        if (!shouldFallbackFirebaseModel(err)) {
+          throw mapFirebaseAiError(err);
+        }
+        // Briefly retry transient service overloads once. Quota and missing-model
+        // responses go directly to the alternate model instead of wasting a call.
+        const raw = err instanceof Error ? err.message : String(err || '');
+        const lower = raw.toLowerCase();
+        const isQuotaOrMissingModel =
+          lower.includes('429') ||
+          lower.includes('resource_exhausted') ||
+          lower.includes('quota') ||
+          lower.includes('404') ||
+          lower.includes('not_found');
+        if (attempt < 2 && !isQuotaOrMissingModel) {
+          await new Promise((resolve) => setTimeout(resolve, 350 * attempt));
+          continue;
+        }
+        break;
+      }
     }
-    return {
-      reply,
-      model: modelName,
-      source: 'firebase-ai-logic',
-    };
-  } catch (err) {
-    throw mapFirebaseAiError(err);
   }
+
+  throw mapFirebaseAiError(lastError);
 }
 
 export async function requestAiCodeReview(
