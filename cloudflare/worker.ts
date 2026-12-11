@@ -36,6 +36,7 @@ import type { TutorLearningLevel, TutorSpeedMode } from '../src/lib/tutorMarkdow
 
 export interface WorkerEnv {
   GEMINI_API_KEY?: string;
+  GROQ_API_KEY?: string;
   ASSESSMENT_SIGNING_SECRET?: string;
   ASSESSMENT_SIGNING_PREVIOUS_SECRETS?: string;
   FIREBASE_PROJECT_ID?: string;
@@ -46,6 +47,8 @@ export interface WorkerEnv {
 const DEFAULT_FIREBASE_PROJECT_ID = 'gen-lang-client-0924729560';
 const DEFAULT_ADMIN_EMAIL = 'mystickintec@gmail.com';
 const MAX_BODY_BYTES = 100 * 1024;
+
+const GROQ_MODEL = 'llama-3.3-70b-versatile';
 
 const TUTOR_MODELS: Record<TutorSpeedMode, string> = {
   standard: 'gemini-4-hydrogen',
@@ -147,6 +150,11 @@ function isPersistentSecretConfigured(env: WorkerEnv): boolean {
 function isGeminiConfigured(env: WorkerEnv): boolean {
   const key = (env.GEMINI_API_KEY || '').trim();
   return Boolean(key && key !== 'MY_GEMINI_API_KEY');
+}
+
+function isAiConfigured(env: WorkerEnv): boolean {
+  const groqKey = (env.GROQ_API_KEY || '').trim();
+  return Boolean((groqKey && groqKey !== 'YOUR_GROQ_API_KEY') || isGeminiConfigured(env));
 }
 
 function getFirebaseProjectId(env: WorkerEnv): string {
@@ -672,6 +680,35 @@ async function callGeminiRest(params: {
   };
 }
 
+// Groq OpenAI-compatible REST API. The key exists only in the encrypted Worker secret.
+async function callGroqRest(params: { apiKey: string; systemInstruction: string; contents: Array<{ role: string; parts: Array<{ text: string }> }>; jsonSchema?: unknown }): Promise<{ ok: true; text: string; model: string } | { ok: false; status: number; code: string; message: string }> {
+  try {
+    const messages = [{ role: 'system', content: params.systemInstruction }, ...params.contents.map((entry) => ({ role: entry.role === 'model' ? 'assistant' : entry.role, content: entry.parts.map((part) => part.text || '').join('\n') }))];
+    const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', { method: 'POST', headers: { Authorization: 'Bearer ' + params.apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: GROQ_MODEL, messages, temperature: 0.4, max_tokens: 1800, ...(params.jsonSchema ? { response_format: { type: 'json_object' } } : {}) }) });
+    if (!resp.ok) {
+      if (resp.status === 429) return { ok: false, status: 429, code: 'GROQ_RATE_LIMIT', message: 'Groq free-tier rate limit reached. Please wait and try again.' };
+      if (resp.status === 401 || resp.status === 403) return { ok: false, status: 503, code: 'GROQ_AUTH_ERROR', message: 'The AI service could not authenticate with Groq. Check the GROQ_API_KEY Worker secret.' };
+      return { ok: false, status: resp.status >= 500 ? 502 : 400, code: 'GROQ_UPSTREAM_ERROR', message: 'Groq could not process this request right now. Please try again shortly.' };
+    }
+    const data = await resp.json() as { choices?: Array<{ message?: { content?: string | null } }> };
+    const text = data.choices?.[0]?.message?.content?.trim() || '';
+    if (!text) return { ok: false, status: 502, code: 'GROQ_EMPTY_RESPONSE', message: 'Groq returned an empty response. Please try again.' };
+    return { ok: true, text, model: GROQ_MODEL };
+  } catch { return { ok: false, status: 502, code: 'GROQ_NETWORK_ERROR', message: 'Unable to reach Groq right now. Check your connection and try again.' }; }
+}
+
+async function callConfiguredAi(params: { apiKey: string; groqApiKey: string; model: string; systemInstruction: string; contents: Array<{ role: string; parts: Array<{ text: string }> }>; jsonSchema?: unknown }): Promise<{ ok: true; text: string; model: string } | { ok: false; status: number; code: string; message: string }> {
+  if (params.groqApiKey) {
+    const groq = await callGroqRest({ apiKey: params.groqApiKey, systemInstruction: params.systemInstruction, contents: params.contents, jsonSchema: params.jsonSchema });
+    if (groq.ok) return groq;
+    if (groq.status === 429 || groq.status === 400 || !params.apiKey) return groq;
+  }
+  if (params.apiKey) {
+    const gemini = await callGeminiRest({ apiKey: params.apiKey, model: params.model, systemInstruction: params.systemInstruction, contents: params.contents, jsonSchema: params.jsonSchema });
+    return gemini.ok ? { ...gemini, model: params.model } : gemini;
+  }
+  return { ok: false, status: 503, code: 'AI_NOT_CONFIGURED', message: 'CODE QUEST AI is not configured. Set the GROQ_API_KEY Worker secret.' };
+}
 // ── Test-Only State Reset Helper ─────────────────────────────────────────────
 
 export function resetWorkerIsolateStateForTests(): void {
@@ -717,7 +754,7 @@ export default {
           networkNamespaceIsolated: false,
           firebaseProjectConfigured: Boolean(getFirebaseProjectId(env)),
           persistentSigningSecretConfigured: isPersistentSecretConfigured(env),
-          geminiTutorEnabled: isGeminiConfigured(env),
+          geminiTutorEnabled: isAiConfigured(env),
           smartExamsAvailable: listPublicExams().length,
           timestamp: new Date().toISOString(),
         },
@@ -1203,7 +1240,7 @@ export default {
         {
           startedAt: telemetry.startedAt,
           uptimeSeconds,
-          geminiTutorEnabled: isGeminiConfigured(env),
+          geminiTutorEnabled: isAiConfigured(env),
           persistentSigningSecretConfigured: isPersistentSecretConfigured(env),
           networkNamespaceIsolated: false,
           activeRateLimitBuckets: rateBuckets.size,
@@ -1284,7 +1321,7 @@ export default {
         );
       }
 
-      if (!isGeminiConfigured(env)) {
+      if (!isAiConfigured(env)) {
         return jsonResponse(
           {
             error: 'The CODE QUEST AI Tutor is not configured yet. Ask the site administrator to set GEMINI_API_KEY in Worker secrets.',
@@ -1315,7 +1352,7 @@ export default {
           ? parsed.data.level
           : 'beginner';
       const mode: TutorSpeedMode = parsed.data.mode === 'fast' ? 'fast' : 'standard';
-      const model = TUTOR_MODELS[mode];
+      const model = env.GROQ_API_KEY?.trim() ? GROQ_MODEL : TUTOR_MODELS[mode];
 
       const history = Array.isArray(parsed.data.history)
         ? parsed.data.history
@@ -1348,8 +1385,9 @@ export default {
         ? `\n\nStudent code snippet:\n\`\`\`python\n${ctx.currentCodeSnippet.slice(0, 3000)}\n\`\`\``
         : '';
 
-      const result = await callGeminiRest({
-        apiKey: env.GEMINI_API_KEY!.trim(),
+      const result = await callConfiguredAi({
+        apiKey: env.GEMINI_API_KEY?.trim() || '',
+        groqApiKey: env.GROQ_API_KEY?.trim() || '',
         model,
         systemInstruction,
         contents: [...history, { role: 'user', parts: [{ text: `${message}${codeSnippet}` }] }],
@@ -1390,7 +1428,7 @@ export default {
         telemetry.rateLimitRejections += 1;
         return jsonResponse({ error: 'Hourly AI Code Review limit reached. Please try again later.', code: 'RATE_LIMIT_REVIEW' }, 429, cors.headers);
       }
-      if (!isGeminiConfigured(env)) {
+      if (!isAiConfigured(env)) {
         return jsonResponse({ error: 'AI Code Reviewer is not configured on this Worker.', code: 'GEMINI_NOT_CONFIGURED' }, 503, cors.headers);
       }
 
@@ -1403,10 +1441,11 @@ export default {
 
       const level: TutorLearningLevel =
         typeof parsed.data.level === 'string' && VALID_LEVELS.has(parsed.data.level) ? parsed.data.level : 'beginner';
-      const model = TUTOR_MODELS.standard;
+      const model = env.GROQ_API_KEY?.trim() ? GROQ_MODEL : TUTOR_MODELS.standard;
 
-      const result = await callGeminiRest({
-        apiKey: env.GEMINI_API_KEY!.trim(),
+      const result = await callConfiguredAi({
+        apiKey: env.GEMINI_API_KEY?.trim() || '',
+        groqApiKey: env.GROQ_API_KEY?.trim() || '',
         model,
         systemInstruction: [
           'You are the CODE QUEST AI Python Code Reviewer.',
@@ -1469,7 +1508,7 @@ export default {
         telemetry.rateLimitRejections += 1;
         return jsonResponse({ error: 'You can refresh your personalized AI learning plan up to 12 times per hour.' }, 429, cors.headers);
       }
-      if (!isGeminiConfigured(env)) {
+      if (!isAiConfigured(env)) {
         return jsonResponse({ error: 'AI Learning Coach is not configured on this Worker.', code: 'GEMINI_NOT_CONFIGURED' }, 503, cors.headers);
       }
 
@@ -1480,10 +1519,11 @@ export default {
         typeof parsed.data.level === 'string' && VALID_LEVELS.has(parsed.data.level as TutorLearningLevel)
           ? (parsed.data.level as TutorLearningLevel)
           : 'beginner';
-      const model = TUTOR_MODELS.standard;
+      const model = env.GROQ_API_KEY?.trim() ? GROQ_MODEL : TUTOR_MODELS.standard;
 
-      const result = await callGeminiRest({
-        apiKey: env.GEMINI_API_KEY!.trim(),
+      const result = await callConfiguredAi({
+        apiKey: env.GEMINI_API_KEY?.trim() || '',
+        groqApiKey: env.GROQ_API_KEY?.trim() || '',
         model,
         systemInstruction: [
           'You are the CODE QUEST Personalized Learning Recommendation Engine.',

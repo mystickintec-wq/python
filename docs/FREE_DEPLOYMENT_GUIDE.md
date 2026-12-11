@@ -27,7 +27,7 @@ This architecture is designed to operate within current provider free tiers and 
 |---|---|---|---|
 | **Frontend SPA** | Firebase Hosting (Spark) | 10 GB storage, 360 MB/day transfer | Vite React bundle (`dist/`), 6-Level Academy, 30 Days of Python, Python From Zero, Project Lab, Admin Dashboard |
 | **Auth & Database** | Firebase Auth + Cloud Firestore (Spark) | 50k reads/day, 20k writes/day, 1 GiB storage | Existing student accounts, progress, XP ledger, beta invites, feedback, certificates, `firestore.rules` |
-| **Edge API** | Cloudflare Workers (Free) | 100,000 requests/day | Gemini AI Tutor / Code Reviewer / Coach (Worker Secret), Smart Exams (answer keys off frontend), Certificate HMAC verify/sign, XP receipt signing & Admin XP Audit, zero-PII client telemetry |
+| **Edge API** | Cloudflare Workers (Free) | 100,000 requests/day | Groq-first AI Tutor / Code Reviewer / Coach (encrypted Worker Secret; optional Gemini emergency fallback), Smart Exams (answer keys off frontend), Certificate HMAC verify/sign, XP receipt signing & Admin XP Audit, zero-PII client telemetry |
 | **Python Execution** | Pyodide (WebAssembly in Browser) | Runs on student's device/browser | CPython 3 execution, `input()`, unit tests, tracebacks, and beginner error hints |
 
 ### Honest Runtime Limitations (Transparent in the UI)
@@ -75,6 +75,8 @@ This architecture is designed to operate within current provider free tiers and 
 ```bash
 cp cloudflare/wrangler.toml.example cloudflare/wrangler.toml
 npx wrangler login
+npx wrangler secret put GROQ_API_KEY --config cloudflare/wrangler.toml
+# Optional: retain Gemini as emergency fallback
 npx wrangler secret put GEMINI_API_KEY --config cloudflare/wrangler.toml
 npx wrangler secret put ASSESSMENT_SIGNING_SECRET --config cloudflare/wrangler.toml
 npx wrangler deploy --config cloudflare/wrangler.toml

@@ -16,6 +16,7 @@ const BASE_ENV: WorkerEnv = {
   ALLOWED_ORIGINS: 'https://gen-lang-client-0924729560.web.app,https://gen-lang-client-0924729560.firebaseapp.com',
   ASSESSMENT_SIGNING_SECRET: TEST_SECRET,
   GEMINI_API_KEY: '',
+  GROQ_API_KEY: '',
 };
 
 describe('Origin-Aware API Client & Capability Probe', () => {
@@ -241,7 +242,17 @@ describe('Cloudflare Workers Free-Tier Edge API', () => {
     expect(adminAuditRes.status).toBe(403);
   });
 
-  it('enforces honest 503 when GEMINI_API_KEY is unset and rate limits excessive guest tutor bursts', async () => {
+  it('routes tutor requests through Groq using the encrypted Worker secret and preserves the response contract', async () => {
+    const env: WorkerEnv = { ...BASE_ENV, GROQ_API_KEY: 'test-groq-secret' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: 'A Python variable stores a value.' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const response = await worker.fetch(new Request('https://api.example.workers.dev/api/tutor/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.88' }, body: JSON.stringify({ message: 'What is a variable?', level: 'beginner', mode: 'standard' }) }), env);
+    expect(response.status).toBe(200);
+    const payload = await response.json() as { reply: string; model: string };
+    expect(payload.reply).toContain('stores a value');
+    expect(payload.model).toBe('llama-3.3-70b-versatile');
+    expect(fetchSpy).toHaveBeenCalledWith('https://api.groq.com/openai/v1/chat/completions', expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ Authorization: 'Bearer test-groq-secret' }) }));
+  });
+  it('enforces honest 503 when both AI provider secrets are unset and rate limits excessive guest tutor bursts', async () => {
     const envWithIp = { ...BASE_ENV };
     for (let i = 0; i < 8; i += 1) {
       const res = await worker.fetch(
