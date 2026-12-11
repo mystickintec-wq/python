@@ -7,7 +7,6 @@ import { ToastContainer } from './components/ToastContainer';
 import { LoadingScreen } from './components/LoadingScreen';
 import { AuthModal } from './components/AuthModal';
 import { BetaFeedbackModal } from './components/BetaFeedbackModal';
-import { AiTutorWidget } from './components/AiTutorWidget';
 import { HomeView } from './views/HomeView';
 
 const AcademyHubView = lazy(() => import('./views/AcademyHubView').then((m) => ({ default: m.AcademyHubView })));
@@ -70,7 +69,6 @@ const AppShell: React.FC = () => {
         </Suspense>
       </main>
       <Footer />
-      <AiTutorWidget />
       <AuthModal />
       <BetaFeedbackModal />
       <ToastContainer />
