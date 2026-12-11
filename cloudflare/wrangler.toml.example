@@ -22,6 +22,8 @@ BOOTSTRAP_ADMIN_EMAIL = "mystickintec@gmail.com"
 ALLOWED_ORIGINS = "https://gen-lang-client-0924729560.web.app,https://gen-lang-client-0924729560.firebaseapp.com"
 
 # Required encrypted secrets (set via CLI — NEVER commit secrets into wrangler.toml):
+#   npx wrangler secret put GROQ_API_KEY
+# Optional emergency fallback:
 #   npx wrangler secret put GEMINI_API_KEY
 #   npx wrangler secret put ASSESSMENT_SIGNING_SECRET
 # Optional during secret rotation so previously issued certificates & XP receipts stay valid:
